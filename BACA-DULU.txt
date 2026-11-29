@@ -1,0 +1,52 @@
+DESKMENTOR
+Demo Tugas Besar Pemrograman Internet
+
+DEMO SATU LAPTOP
+Perlu Java 17 atau lebih baru. Ekstrak ZIP, lalu klik dua kali
+Demo-DeskMentor.bat. Server demo berjalan otomatis dan kedua jendela
+sudah tergabung dalam satu sesi.
+
+1. Di jendela Pendamping, gerakkan mouse pada contoh pengaturan suara.
+   Penunjuk akan terlihat di jendela Pengguna. Klik untuk menaruh
+   lingkaran, lalu kirim pesan, misalnya "Pilih Headset USB."
+2. Di jendela Pengguna, balas chat dan klik Ganti perangkat contoh.
+   Tampilan di kedua jendela ikut berubah dalam pembaruan berikutnya.
+3. Klik Simpan langkah. DeskMentor menggunakan gambar terakhir yang
+   ditandai dan menyarankan isi chat pendamping sebagai instruksi.
+4. Klik Ekspor panduan. Buka folder Panduan di sebelah file .bat, lalu
+   buka berkas HTML di browser. Kamu bisa mengekspor setelah sesi
+   berakhir, selama jendela Pengguna masih terbuka.
+
+DENGAN TANGKAPAN LAYAR SENDIRI
+1. Jalankan Jalankan-Server.bat pada salah satu laptop di jaringan privat.
+   Untuk dua laptop, catat IPv4 laptop server (lihat ipconfig).
+2. Buka Jalankan-DeskMentor.bat di setiap laptop. Isi alamat server
+   dengan IPv4 tersebut dan port 5050. Untuk uji di satu laptop,
+   alamat bawaan 127.0.0.1 dapat dipakai.
+3. Pengguna klik Buat sesi dan memberi kode ke pendamping. Pendamping
+   mengisi kode dan klik Gabung sesi.
+4. Pengguna klik Bagikan area layar, seret kotak pada pratinjau, dan
+   konfirmasi. Letakkan jendela DeskMentor di luar area tersebut.
+   Aplikasi memeriksa tampilan sekitar satu kali per detik dan mengirim
+   tangkapan baru saat tampilan berubah. Klik Hentikan berbagi untuk berhenti.
+
+MATERI PROGNET
+- RelayServer membuka Socket TCP dan melayani koneksi pada thread terpisah.
+- Wire membaca serta menulis gambar JPEG, koordinat, dan teks melalui
+  DataInputStream dan DataOutputStream.
+- RelayServer menyinkronkan data sesi. Setiap penunjuk terikat ke nomor
+  tangkapan sehingga penanda lama tidak muncul pada gambar baru.
+- ClientLink membaca dan mengirim data di thread latar, sementara
+  SessionWindow menjalankan pengambilan gambar berkala.
+
+KODE SUMBER
+Sumber Java ada di src\deskmentor. Untuk membangun ulang dengan JDK 17+
+di PowerShell dari folder ini:
+
+New-Item -ItemType Directory -Path build -Force | Out-Null
+$deskMentorSources = (Get-ChildItem .\src\deskmentor -Filter *.java).FullName
+javac --release 17 -encoding UTF-8 -d build $deskMentorSources
+jar --create --file DeskMentor.jar --main-class deskmentor.DeskMentor -C build .
+
+Menjalankan demo via terminal:
+java -jar DeskMentor.jar --demo
