@@ -100,13 +100,15 @@ final class SessionWindow extends JFrame {
 
         JPanel sessionActions = new JPanel(new FlowLayout(FlowLayout.TRAILING, 7, 0));
         sessionActions.setOpaque(false);
-        sessionActions.add(new JLabel("Kode " + link.code));
-        JButton copy = new JButton("Salin kode");
-        copy.addActionListener(event -> {
-            Toolkit.getDefaultToolkit().getSystemClipboard().setContents(new StringSelection(link.code), null);
-            setStatus("Kode sesi disalin.");
-        });
-        sessionActions.add(copy);
+        if (!demo) {
+            sessionActions.add(new JLabel("Kode " + link.code));
+            JButton copy = new JButton("Salin kode");
+            copy.addActionListener(event -> {
+                Toolkit.getDefaultToolkit().getSystemClipboard().setContents(new StringSelection(link.code), null);
+                setStatus("Kode sesi disalin.");
+            });
+            sessionActions.add(copy);
+        }
         leave.addActionListener(event -> {
             if (connected) {
                 finish("Sesi ditinggalkan.");
