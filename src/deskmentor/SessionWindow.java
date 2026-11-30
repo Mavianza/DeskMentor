@@ -431,17 +431,19 @@ final class SessionWindow extends JFrame {
             else finish("Sesi ditinggalkan.");
         };
         if (link.owner && guide.hasUnexported()) {
-            int choice = JOptionPane.showConfirmDialog(this,
+            Object[] options = {"Ekspor dan tutup", "Tutup tanpa ekspor", "Batal"};
+            int choice = JOptionPane.showOptionDialog(this,
                     "Ada langkah yang belum diekspor. Ekspor panduan sekarang?",
-                    "Ekspor panduan", JOptionPane.YES_NO_CANCEL_OPTION);
-            if (choice == JOptionPane.YES_OPTION) {
+                    "Ekspor panduan", JOptionPane.DEFAULT_OPTION, JOptionPane.QUESTION_MESSAGE,
+                    null, options, options[0]);
+            if (choice == 0) {
                 exportGuide(() -> {
                     if (guide.hasUnexported()) requestExit(closeWindow);
                     else if (!closeWindow || openExportedGuide()) exit.run();
                 });
                 return;
             }
-            if (choice != JOptionPane.NO_OPTION) return;
+            if (choice != 1) return;
         }
         exit.run();
     }
