@@ -18,6 +18,7 @@ import java.awt.AWTException;
 import java.awt.BorderLayout;
 import java.awt.Color;
 import java.awt.Dimension;
+import java.awt.Desktop;
 import java.awt.FlowLayout;
 import java.awt.Font;
 import java.awt.Toolkit;
@@ -27,9 +28,9 @@ import java.awt.event.WindowEvent;
 import java.awt.image.BufferedImage;
 import java.io.IOException;
 import java.nio.file.Path;
-import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.UUID;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
@@ -49,8 +50,11 @@ final class SessionWindow extends JFrame {
     private final JButton toggleAudio = new JButton("Ganti perangkat contoh");
     private final JButton saveStep = new JButton("Simpan langkah");
     private final JButton export = new JButton("Ekspor panduan");
+    private final JButton openGuide = new JButton("Buka panduan");
     private final JButton leave = new JButton("Keluar sesi");
-    private final List<Guide.Step> steps = new ArrayList<>();
+    private final Guide guide = new Guide();
+    private Path exportedFile;
+    private boolean exporting;
     private final ScheduledExecutorService captures = Executors.newSingleThreadScheduledExecutor(
             task -> DeskMentor.daemon("screen-capture", task));
 
@@ -71,15 +75,28 @@ final class SessionWindow extends JFrame {
         this.demo = demo;
         paired = !link.owner;
         picture = new PicturePanel(link.owner ? null : link::send);
-        setDefaultCloseOperation(DISPOSE_ON_CLOSE);
+        setDefaultCloseOperation(DO_NOTHING_ON_CLOSE);
         setMinimumSize(new Dimension(565, 480));
         setContentPane(buildContent());
         pack();
         showPeer();
         updateActions();
 
-        link.receive(this::receive, () -> SwingUtilities.invokeLater(() -> finish("Koneksi ke server terputus.")));
+        link.receive(this::receive, () -> SwingUtilities.invokeLater(() -> {
+            if (connected) {
+                finish("Koneksi ke server terputus.");
+                if (link.owner && guide.hasUnexported() && !exporting) {
+                    int choice = JOptionPane.showConfirmDialog(this,
+                            "Koneksi terputus. Ekspor langkah yang belum diekspor sekarang?",
+                            "Ekspor panduan", JOptionPane.YES_NO_OPTION);
+                    if (choice == JOptionPane.YES_OPTION) exportGuide(null);
+                }
+            }
+        }));
         addWindowListener(new WindowAdapter() {
+            @Override public void windowClosing(WindowEvent event) {
+                requestExit(true);
+            }
             @Override public void windowClosed(WindowEvent event) {
                 finish("Sesi ditutup.");
                 captures.shutdownNow();
@@ -109,13 +126,7 @@ final class SessionWindow extends JFrame {
             });
             sessionActions.add(copy);
         }
-        leave.addActionListener(event -> {
-            if (connected) {
-                finish("Sesi ditinggalkan.");
-            } else {
-                dispose();
-            }
-        });
+        leave.addActionListener(event -> requestExit(!connected));
         sessionActions.add(leave);
         header.add(sessionActions, BorderLayout.EAST);
         page.add(header, BorderLayout.NORTH);
@@ -168,9 +179,12 @@ final class SessionWindow extends JFrame {
             JPanel guideActions = new JPanel(new FlowLayout(FlowLayout.LEADING, 6, 0));
             guideActions.setOpaque(false);
             saveStep.addActionListener(event -> saveStep());
-            export.addActionListener(event -> exportGuide());
+            export.addActionListener(event -> exportGuide(null));
+            openGuide.setEnabled(false);
+            openGuide.addActionListener(event -> openExportedGuide());
             guideActions.add(saveStep);
             guideActions.add(export);
+            guideActions.add(openGuide);
             footer.add(guideActions, BorderLayout.SOUTH);
         }
         page.add(footer, BorderLayout.SOUTH);
@@ -343,20 +357,31 @@ final class SessionWindow extends JFrame {
         if (instruction == null || instruction.isBlank()) {
             return;
         }
-        steps.add(new Guide.Step(mark.image(), mark.x(), mark.y(), instruction.strip()));
+        recordConfirmedStep(UUID.randomUUID().toString(), new Guide.Step(mark.image(), mark.x(), mark.y(), instruction.strip()));
         if (lastMark == mark) {
             lastMark = null;
             saveStep.setEnabled(false);
         }
-        export.setText("Ekspor panduan (" + steps.size() + ")");
-        export.setEnabled(true);
-        setStatus("Langkah " + steps.size() + " tersimpan dalam panduan sesi.");
+        setStatus("Langkah " + guide.snapshot().size() + " tersimpan dalam panduan sesi.");
     }
 
-    private void exportGuide() {
+    // Called on the Swing event thread after the agreed instruction is confirmed.
+    boolean recordConfirmedStep(String stepId, Guide.Step step) {
+        if (!link.owner || !SwingUtilities.isEventDispatchThread()) {
+            throw new IllegalStateException("Pencatatan hanya untuk Pengguna pada event thread.");
+        }
+        boolean added = guide.record(stepId, step);
+        export.setText("Ekspor panduan (" + guide.snapshot().size() + ")");
+        updateActions();
+        return added;
+    }
+
+    private void exportGuide(Runnable afterSuccess) {
+        if (exporting || guide.snapshot().isEmpty()) return;
         Path file = Path.of("Panduan", "DeskMentor-" + link.code + "-" + System.currentTimeMillis() + ".html");
-        List<Guide.Step> snapshot = List.copyOf(steps);
-        export.setEnabled(false);
+        List<Guide.Step> snapshot = guide.snapshot();
+        exporting = true;
+        updateActions();
         new SwingWorker<Void, Void>() {
             @Override protected Void doInBackground() throws IOException {
                 Guide.write(file, snapshot);
@@ -364,15 +389,61 @@ final class SessionWindow extends JFrame {
             }
 
             @Override protected void done() {
-                export.setEnabled(true);
+                exporting = false;
                 try {
                     get();
+                    guide.markExported(snapshot);
+                    exportedFile = file.toAbsolutePath();
+                    openGuide.setEnabled(true);
                     setStatus("Tersimpan di folder Panduan. " + file.getFileName());
+                    updateActions();
+                    if (afterSuccess != null) afterSuccess.run();
                 } catch (Exception error) {
                     setStatus("Panduan gagal disimpan. Periksa izin tulis folder aplikasi.");
+                    updateActions();
                 }
             }
         }.execute();
+    }
+
+    private boolean openExportedGuide() {
+        try {
+            if (exportedFile == null || !Desktop.isDesktopSupported()
+                    || !Desktop.getDesktop().isSupported(Desktop.Action.OPEN)) {
+                setStatus("Panduan tidak dapat dibuka otomatis. Buka folder Panduan.");
+                return false;
+            }
+            Desktop.getDesktop().open(exportedFile.toFile());
+            return true;
+        } catch (IOException | RuntimeException error) {
+            setStatus("Panduan tidak dapat dibuka. Buka folder Panduan.");
+            return false;
+        }
+    }
+
+    private void requestExit(boolean closeWindow) {
+        if (exporting) {
+            setStatus("Tunggu ekspor panduan selesai.");
+            return;
+        }
+        Runnable exit = () -> {
+            if (closeWindow) dispose();
+            else finish("Sesi ditinggalkan.");
+        };
+        if (link.owner && guide.hasUnexported()) {
+            int choice = JOptionPane.showConfirmDialog(this,
+                    "Ada langkah yang belum diekspor. Ekspor panduan sekarang?",
+                    "Ekspor panduan", JOptionPane.YES_NO_CANCEL_OPTION);
+            if (choice == JOptionPane.YES_OPTION) {
+                exportGuide(() -> {
+                    if (guide.hasUnexported()) requestExit(closeWindow);
+                    else if (!closeWindow || openExportedGuide()) exit.run();
+                });
+                return;
+            }
+            if (choice != JOptionPane.NO_OPTION) return;
+        }
+        exit.run();
     }
 
     private void finish(String message) {
@@ -403,6 +474,6 @@ final class SessionWindow extends JFrame {
         share.setText(capture == null ? demo ? "Bagikan contoh" : "Bagikan area layar" : "Hentikan berbagi");
         toggleAudio.setEnabled(connected && capture != null);
         saveStep.setEnabled(lastMark != null);
-        export.setEnabled(!steps.isEmpty());
+        export.setEnabled(!exporting && !guide.snapshot().isEmpty());
     }
 }
