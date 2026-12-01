@@ -7,24 +7,23 @@ import deskmentor.Wire.Packet;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.Socket;
-import java.util.concurrent.ArrayBlockingQueue;
-import java.util.concurrent.RejectedExecutionException;
-import java.util.concurrent.ThreadPoolExecutor;
-import java.util.concurrent.TimeUnit;
+import java.util.ArrayDeque;
 import java.util.function.Consumer;
 
 final class ClientLink implements AutoCloseable {
+    private static final int MAX_OUTBOUND = 64;
     private final Channel channel;
     final String code;
     final boolean owner;
-    private final ThreadPoolExecutor sender = new ThreadPoolExecutor(
-            1, 1, 0, TimeUnit.SECONDS, new ArrayBlockingQueue<>(24),
-            task -> DeskMentor.daemon("client-send", task));
+    private final Object sendLock = new Object();
+    private final ArrayDeque<Packet> outbound = new ArrayDeque<>();
+    private boolean closed;
 
     private ClientLink(Channel channel, String code, boolean owner) {
         this.channel = channel;
         this.code = code;
         this.owner = owner;
+        DeskMentor.daemon("client-send", this::drainOutbound).start();
     }
 
     static ClientLink connect(String host, int port, String code) throws IOException {
@@ -50,7 +49,7 @@ final class ClientLink implements AutoCloseable {
     void receive(Consumer<Packet> onPacket, Runnable onEnd) {
         DeskMentor.daemon("client-read", () -> {
             try {
-                while (!sender.isShutdown()) {
+                while (!isClosed()) {
                     onPacket.accept(channel.read());
                 }
             } catch (IOException disconnected) {
@@ -63,25 +62,72 @@ final class ClientLink implements AutoCloseable {
     }
 
     void send(Packet packet) {
-        if (sender.isShutdown()) {
+        if (packet == null) {
             return;
         }
+        boolean overflow = false;
+        synchronized (sendLock) {
+            if (closed) {
+                return;
+            }
+            if (packet.kind() == Kind.POINTER) {
+                outbound.removeIf(queued -> queued.kind() == Kind.POINTER);
+            } else if (outbound.size() >= MAX_OUTBOUND) {
+                closed = true;
+                outbound.clear();
+                overflow = true;
+                sendLock.notifyAll();
+            }
+            if (!overflow) {
+                outbound.addLast(packet);
+                sendLock.notifyAll();
+            }
+        }
+        if (overflow) {
+            RelayServer.closeQuietly(channel);
+        }
+    }
+
+    private void drainOutbound() {
         try {
-            sender.execute(() -> {
-                try {
-                    channel.send(packet);
-                } catch (IOException error) {
-                    close();
+            while (true) {
+                Packet next;
+                synchronized (sendLock) {
+                    while (!closed && outbound.isEmpty()) {
+                        sendLock.wait();
+                    }
+                    if (closed) {
+                        return;
+                    }
+                    next = outbound.pollFirst();
                 }
-            });
-        } catch (RejectedExecutionException queueFullOrClosed) {
+                channel.send(next);
+            }
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+        } catch (IOException error) {
+            // Connection closed or failed; cleanup runs in finally.
+        } finally {
             close();
+        }
+    }
+
+    private boolean isClosed() {
+        synchronized (sendLock) {
+            return closed;
         }
     }
 
     @Override
     public void close() {
+        synchronized (sendLock) {
+            if (closed) {
+                return;
+            }
+            closed = true;
+            outbound.clear();
+            sendLock.notifyAll();
+        }
         RelayServer.closeQuietly(channel);
-        sender.shutdownNow();
     }
 }
