@@ -192,7 +192,7 @@ final class SessionWindow extends JFrame {
             return;
         }
         try {
-            Supplier<BufferedImage> source = Capture.chooseArea(this);
+            Supplier<BufferedImage> source = UiAreaChooser.choose(this);
             if (source != null && connected) {
                 startCapture(source);
             }

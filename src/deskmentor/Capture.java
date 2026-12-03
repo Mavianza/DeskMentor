@@ -1,118 +1,15 @@
 package deskmentor;
 
-import javax.imageio.ImageIO;
-import javax.imageio.ImageReader;
-import javax.imageio.stream.MemoryCacheImageInputStream;
-import javax.swing.JFrame;
-import javax.swing.JLabel;
-import javax.swing.JOptionPane;
-import javax.swing.JPanel;
-import javax.swing.SwingUtilities;
-import java.awt.AWTException;
-import java.awt.BorderLayout;
-import java.awt.Color;
-import java.awt.Cursor;
-import java.awt.Dimension;
-import java.awt.Font;
-import java.awt.Graphics;
-import java.awt.Graphics2D;
-import java.awt.GraphicsConfiguration;
-import java.awt.Point;
-import java.awt.Rectangle;
-import java.awt.RenderingHints;
-import java.awt.Robot;
-import java.awt.event.MouseAdapter;
-import java.awt.event.MouseEvent;
+import java.awt.*;
 import java.awt.image.BufferedImage;
-import java.io.ByteArrayInputStream;
-import java.io.ByteArrayOutputStream;
-import java.io.IOException;
+import java.io.*;
 import java.util.Iterator;
-import java.util.function.Supplier;
+import javax.imageio.*;
+import javax.imageio.stream.*;
 
 final class Capture {
     private static final int IMAGE_EDGE = 1_200;
-
-    static Supplier<BufferedImage> chooseArea(JFrame parent) throws AWTException {
-        GraphicsConfiguration configuration = parent.getGraphicsConfiguration();
-        Rectangle screen = configuration.getBounds();
-        Robot robot = new Robot(configuration.getDevice());
-        BufferedImage preview = resize(robot.createScreenCapture(screen), 760);
-        SelectionPanel selection = new SelectionPanel(preview);
-        JPanel prompt = new JPanel(new BorderLayout(0, 8));
-        prompt.add(new JLabel("Seret pada pratinjau untuk memilih area yang ingin dibagikan."), BorderLayout.NORTH);
-        prompt.add(selection);
-        int answer = JOptionPane.showConfirmDialog(parent, prompt, "Pilih area layar",
-                JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE);
-        if (answer != JOptionPane.OK_OPTION) {
-            return null;
-        }
-        Rectangle box = selection.box;
-        if (box.width < 12 || box.height < 12) {
-            JOptionPane.showMessageDialog(parent, "Pilih area yang lebih besar.");
-            return null;
-        }
-        Rectangle area = new Rectangle(
-                screen.x + screen.width * box.x / preview.getWidth(),
-                screen.y + screen.height * box.y / preview.getHeight(),
-                screen.width * box.width / preview.getWidth(),
-                screen.height * box.height / preview.getHeight());
-        return () -> robot.createScreenCapture(area);
-    }
-
-    private static final class SelectionPanel extends JPanel {
-        private final BufferedImage preview;
-        private Rectangle box = new Rectangle();
-
-        SelectionPanel(BufferedImage preview) {
-            this.preview = preview;
-            setPreferredSize(new Dimension(preview.getWidth(), preview.getHeight()));
-            setCursor(Cursor.getPredefinedCursor(Cursor.CROSSHAIR_CURSOR));
-            MouseAdapter mouse = new MouseAdapter() {
-                private Point start;
-
-                @Override public void mousePressed(MouseEvent event) {
-                    if (SwingUtilities.isLeftMouseButton(event)) {
-                        start = within(event);
-                        box = new Rectangle(start);
-                        repaint();
-                    }
-                }
-
-                @Override public void mouseDragged(MouseEvent event) {
-                    if (start != null) {
-                        Point end = within(event);
-                        box = new Rectangle(Math.min(start.x, end.x), Math.min(start.y, end.y),
-                                Math.abs(start.x - end.x), Math.abs(start.y - end.y));
-                        repaint();
-                    }
-                }
-
-                @Override public void mouseReleased(MouseEvent event) {
-                    mouseDragged(event);
-                    start = null;
-                }
-
-                private Point within(MouseEvent event) {
-                    return new Point(Math.max(0, Math.min(preview.getWidth(), event.getX())),
-                            Math.max(0, Math.min(preview.getHeight(), event.getY())));
-                }
-            };
-            addMouseListener(mouse);
-            addMouseMotionListener(mouse);
-        }
-
-        @Override protected void paintComponent(Graphics graphics) {
-            super.paintComponent(graphics);
-            graphics.drawImage(preview, 0, 0, null);
-            if (!box.isEmpty()) {
-                graphics.setColor(new Color(255, 198, 81, 85));
-                graphics.fillRect(box.x, box.y, box.width, box.height);
-                graphics.setColor(new Color(255, 198, 81));
-                graphics.drawRect(box.x, box.y, box.width, box.height);
-            }
-        }
-    }
+    private static final float JPEG_QUALITY = 0.70f;
 
     static BufferedImage resize(BufferedImage image, int maxEdge) {
         double scale = Math.min(1.0, (double) maxEdge / Math.max(image.getWidth(), image.getHeight()));
@@ -131,9 +28,20 @@ final class Capture {
     }
 
     static byte[] jpeg(BufferedImage image) throws IOException {
-        ByteArrayOutputStream output = new ByteArrayOutputStream();
-        if (!ImageIO.write(image, "jpg", output)) {
+        ByteArrayOutputStream output = new ByteArrayOutputStream(64 * 1024);
+        Iterator<ImageWriter> writers = ImageIO.getImageWritersByFormatName("jpg");
+        if (!writers.hasNext()) {
             throw new IOException("Penyandi JPEG tidak tersedia.");
+        }
+        ImageWriter writer = writers.next();
+        try (ImageOutputStream ios = ImageIO.createImageOutputStream(output)) {
+            writer.setOutput(ios);
+            ImageWriteParam param = writer.getDefaultWriteParam();
+            param.setCompressionMode(ImageWriteParam.MODE_EXPLICIT);
+            param.setCompressionQuality(JPEG_QUALITY);
+            writer.write(null, new IIOImage(image, null, null), param);
+        } finally {
+            writer.dispose();
         }
         return output.toByteArray();
     }
