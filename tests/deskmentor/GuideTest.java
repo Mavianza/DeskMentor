@@ -11,6 +11,12 @@ public class GuideTest {
     public static void main(String[] args) throws Exception {
         BufferedImage image = new BufferedImage(100, 100, BufferedImage.TYPE_INT_RGB);
         Guide guide = new Guide();
+        Guide automatic = new Guide();
+        check(automatic.record("mark-1", new Guide.Step(image, 0.5f, 0.5f, "")), "marked screenshot needs no chat");
+        image.setRGB(10, 10, 0xffffff);
+        check((automatic.snapshot().get(0).image().getRGB(10, 10) & 0xffffff) == 0,
+                "marked screenshot survives the next frame");
+        image.setRGB(10, 10, 0);
         check(guide.record("step-1", new Guide.Step(image, null, null, "First")), "first record");
         image.setRGB(50, 32, 0xffffff);
         check(!guide.record("step-1", new Guide.Step(image, null, null, "duplicate")), "duplicate rejected");

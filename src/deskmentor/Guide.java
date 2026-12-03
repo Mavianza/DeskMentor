@@ -33,7 +33,6 @@ final class Guide {
     boolean record(String id, Step step) {
         if (id == null || id.isBlank()) throw new IllegalArgumentException("ID langkah diperlukan.");
         Objects.requireNonNull(step);
-        if (step.text().isBlank()) throw new IllegalArgumentException("Instruksi diperlukan.");
         if (recordedIds.contains(id)) return false;
         BufferedImage image = new BufferedImage(step.image().getWidth(), step.image().getHeight(), BufferedImage.TYPE_INT_RGB);
         Graphics2D graphics = image.createGraphics();
@@ -91,7 +90,9 @@ final class Guide {
                 }
                 graphics.dispose();
                 String data = Base64.getEncoder().encodeToString(Capture.jpeg(image));
-                out.write("<li><p>" + escape(step.text()) + "</p>\n");
+                out.write("<li>");
+                if (!step.text().isBlank()) out.write("<p>" + escape(step.text()) + "</p>");
+                out.write("\n");
                 out.write("<img alt=\"" + (step.x() == null ? "Tangkapan layar langkah" : "Tangkapan layar dengan tanda langkah") + "\" width=\"" + image.getWidth()
                         + "\" height=\"" + image.getHeight() + "\" src=\"data:image/jpeg;base64,");
                 out.write(data);

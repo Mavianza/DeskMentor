@@ -48,7 +48,6 @@ final class SessionWindow extends JFrame {
     private final JButton send = new JButton("Kirim");
     private final JButton share = new JButton();
     private final JButton toggleAudio = new JButton("Ganti perangkat contoh");
-    private final JButton saveStep = new JButton("Simpan langkah");
     private final JButton export = new JButton("Ekspor panduan");
     private final JButton openGuide = new JButton("Buka panduan");
     private final JButton leave = new JButton("Keluar sesi");
@@ -64,8 +63,6 @@ final class SessionWindow extends JFrame {
     private int nextFrame;
     private int displayedFrame;
     private BufferedImage displayedImage;
-    private Guide.Step lastMark;
-    private String latestInstruction = "";
     private boolean connected = true;
     private boolean paired;
 
@@ -74,18 +71,25 @@ final class SessionWindow extends JFrame {
         this.link = link;
         this.demo = demo;
         paired = !link.owner;
-        picture = new PicturePanel(link.owner ? null : link::send);
+        picture = new PicturePanel(link.owner ? null : packet -> {
+            link.send(packet);
+            if (packet.kind() == Kind.MARK && displayedImage != null && packet.frame() == displayedFrame) {
+                recordMarkedStep(new Guide.Step(displayedImage, packet.x(), packet.y(), ""));
+                setStatus("Tanda disimpan dalam draf langkah " + guide.snapshot().size() + ".");
+            }
+        });
         setDefaultCloseOperation(DO_NOTHING_ON_CLOSE);
         setMinimumSize(new Dimension(565, 480));
         setContentPane(buildContent());
         pack();
+        if (!demo) setExtendedState(JFrame.MAXIMIZED_BOTH);
         showPeer();
         updateActions();
 
         link.receive(this::receive, () -> SwingUtilities.invokeLater(() -> {
             if (connected) {
                 finish("Koneksi ke server terputus.");
-                if (link.owner && guide.hasUnexported() && !exporting) {
+                if (!link.owner && guide.hasUnexported() && !exporting) {
                     int choice = JOptionPane.showConfirmDialog(this,
                             "Koneksi terputus. Ekspor langkah yang belum diekspor sekarang?",
                             "Ekspor panduan", JOptionPane.YES_NO_OPTION);
@@ -175,14 +179,12 @@ final class SessionWindow extends JFrame {
         JPanel footer = new JPanel(new BorderLayout(6, 4));
         footer.setOpaque(false);
         footer.add(status, BorderLayout.NORTH);
-        if (link.owner) {
+        if (!link.owner) {
             JPanel guideActions = new JPanel(new FlowLayout(FlowLayout.LEADING, 6, 0));
             guideActions.setOpaque(false);
-            saveStep.addActionListener(event -> saveStep());
             export.addActionListener(event -> exportGuide(null));
             openGuide.setEnabled(false);
             openGuide.addActionListener(event -> openExportedGuide());
-            guideActions.add(saveStep);
             guideActions.add(export);
             guideActions.add(openGuide);
             footer.add(guideActions, BorderLayout.SOUTH);
@@ -305,16 +307,8 @@ final class SessionWindow extends JFrame {
             }
             case POINTER, MARK -> {
                 picture.showAnnotation(packet);
-                if (packet.kind() == Kind.MARK && displayedImage != null && packet.frame() == displayedFrame) {
-                    lastMark = new Guide.Step(displayedImage, packet.x(), packet.y(), "");
-                    saveStep.setEnabled(true);
-                    setStatus("Tanda diterima. Simpan jika ingin memasukkannya ke panduan.");
-                }
             }
             case CHAT -> {
-                if (link.owner) {
-                    latestInstruction = packet.text();
-                }
                 addChat(link.owner ? "Pendamping" : "Pengguna", packet.text());
             }
             default -> { }
@@ -346,34 +340,14 @@ final class SessionWindow extends JFrame {
         conversation.setCaretPosition(conversation.getDocument().getLength());
     }
 
-    private void saveStep() {
-        Guide.Step mark = lastMark;
-        if (mark == null) {
-            return;
+    // Called on the Swing event thread with the image marked by the Pendamping.
+    private void recordMarkedStep(Guide.Step step) {
+        if (link.owner || !SwingUtilities.isEventDispatchThread()) {
+            throw new IllegalStateException("Pencatatan hanya untuk Pendamping pada event thread.");
         }
-        String instruction = (String) JOptionPane.showInputDialog(this,
-                "Instruksi yang ingin disimpan bersama gambar dan lingkaran.",
-                "Simpan langkah", JOptionPane.PLAIN_MESSAGE, null, null, latestInstruction);
-        if (instruction == null || instruction.isBlank()) {
-            return;
-        }
-        recordConfirmedStep(UUID.randomUUID().toString(), new Guide.Step(mark.image(), mark.x(), mark.y(), instruction.strip()));
-        if (lastMark == mark) {
-            lastMark = null;
-            saveStep.setEnabled(false);
-        }
-        setStatus("Langkah " + guide.snapshot().size() + " tersimpan dalam panduan sesi.");
-    }
-
-    // Called on the Swing event thread after the agreed instruction is confirmed.
-    boolean recordConfirmedStep(String stepId, Guide.Step step) {
-        if (!link.owner || !SwingUtilities.isEventDispatchThread()) {
-            throw new IllegalStateException("Pencatatan hanya untuk Pengguna pada event thread.");
-        }
-        boolean added = guide.record(stepId, step);
+        guide.record(UUID.randomUUID().toString(), step);
         export.setText("Ekspor panduan (" + guide.snapshot().size() + ")");
         updateActions();
-        return added;
     }
 
     private void exportGuide(Runnable afterSuccess) {
@@ -430,7 +404,7 @@ final class SessionWindow extends JFrame {
             if (closeWindow) dispose();
             else finish("Sesi ditinggalkan.");
         };
-        if (link.owner && guide.hasUnexported()) {
+        if (!link.owner && guide.hasUnexported()) {
             Object[] options = {"Ekspor dan tutup", "Tutup tanpa ekspor", "Batal"};
             int choice = JOptionPane.showOptionDialog(this,
                     "Ada langkah yang belum diekspor. Ekspor panduan sekarang?",
@@ -475,7 +449,6 @@ final class SessionWindow extends JFrame {
         share.setEnabled(connected);
         share.setText(capture == null ? demo ? "Bagikan contoh" : "Bagikan area layar" : "Hentikan berbagi");
         toggleAudio.setEnabled(connected && capture != null);
-        saveStep.setEnabled(lastMark != null);
         export.setEnabled(!exporting && !guide.snapshot().isEmpty());
     }
 }
