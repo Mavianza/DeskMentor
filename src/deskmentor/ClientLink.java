@@ -1,16 +1,10 @@
 package deskmentor;
 
-import deskmentor.Wire.Channel;
-import deskmentor.Wire.Kind;
-import deskmentor.Wire.Packet;
+import deskmentor.Wire.*;
 
 import java.io.IOException;
-import java.net.InetSocketAddress;
-import java.net.Socket;
-import java.util.concurrent.ArrayBlockingQueue;
-import java.util.concurrent.RejectedExecutionException;
-import java.util.concurrent.ThreadPoolExecutor;
-import java.util.concurrent.TimeUnit;
+import java.net.*;
+import java.util.concurrent.*;
 import java.util.function.Consumer;
 
 final class ClientLink implements AutoCloseable {
@@ -75,7 +69,9 @@ final class ClientLink implements AutoCloseable {
                 }
             });
         } catch (RejectedExecutionException queueFullOrClosed) {
-            close();
+            if (packet.kind() != Kind.POINTER) {
+                close();
+            }
         }
     }
 

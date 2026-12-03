@@ -1,25 +1,15 @@
 package deskmentor;
 
-import deskmentor.Wire.Kind;
-import deskmentor.Wire.Packet;
+import deskmentor.Wire.*;
 
-import javax.swing.JPanel;
-import javax.swing.SwingUtilities;
-import java.awt.BasicStroke;
-import java.awt.Color;
-import java.awt.Cursor;
-import java.awt.Dimension;
-import java.awt.FontMetrics;
-import java.awt.Graphics;
-import java.awt.Graphics2D;
-import java.awt.Rectangle;
-import java.awt.RenderingHints;
-import java.awt.event.MouseAdapter;
-import java.awt.event.MouseEvent;
+import java.awt.*;
+import java.awt.event.*;
 import java.awt.image.BufferedImage;
 import java.util.function.Consumer;
+import javax.swing.*;
 
 final class PicturePanel extends JPanel {
+    private static final float POINTER_EPSILON = 0.002f;
     private BufferedImage image;
     private int frame;
     private Packet pointer;
@@ -35,6 +25,9 @@ final class PicturePanel extends JPanel {
         setCursor(Cursor.getPredefinedCursor(Cursor.CROSSHAIR_CURSOR));
         MouseAdapter mouse = new MouseAdapter() {
             private long lastSent;
+            private int lastFrame = -1;
+            private float lastX = -1f;
+            private float lastY = -1f;
 
             @Override public void mouseMoved(MouseEvent event) {
                 if (System.nanoTime() - lastSent >= 50_000_000) {
@@ -52,8 +45,19 @@ final class PicturePanel extends JPanel {
             private void send(MouseEvent event, Kind kind) {
                 Rectangle bounds = imageBounds();
                 if (bounds.contains(event.getPoint())) {
-                    Packet packet = Packet.mark(kind, frame, (float) (event.getX() - bounds.x) / bounds.width,
-                            (float) (event.getY() - bounds.y) / bounds.height);
+                    float x = (float) (event.getX() - bounds.x) / bounds.width;
+                    float y = (float) (event.getY() - bounds.y) / bounds.height;
+                    if (kind == Kind.POINTER) {
+                        if (frame == lastFrame
+                                && Math.abs(x - lastX) <= POINTER_EPSILON
+                                && Math.abs(y - lastY) <= POINTER_EPSILON) {
+                            return;
+                        }
+                        lastFrame = frame;
+                        lastX = x;
+                        lastY = y;
+                    }
+                    Packet packet = Packet.mark(kind, frame, x, y);
                     annotate.accept(packet);
                     showAnnotation(packet);
                 }

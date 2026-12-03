@@ -1,10 +1,6 @@
 package deskmentor;
 
-import java.io.BufferedInputStream;
-import java.io.BufferedOutputStream;
-import java.io.DataInputStream;
-import java.io.DataOutputStream;
-import java.io.IOException;
+import java.io.*;
 import java.net.Socket;
 
 final class Wire {
@@ -35,6 +31,7 @@ final class Wire {
     }
 
     static final class Channel implements AutoCloseable {
+        private static final int STREAM_BUFFER = 64 * 1024;
         private static final Kind[] KINDS = Kind.values();
         private final Socket socket;
         private final DataInputStream in;
@@ -43,8 +40,8 @@ final class Wire {
         Channel(Socket socket) throws IOException {
             this.socket = socket;
             socket.setTcpNoDelay(true);
-            in = new DataInputStream(new BufferedInputStream(socket.getInputStream()));
-            out = new DataOutputStream(new BufferedOutputStream(socket.getOutputStream()));
+            in = new DataInputStream(new BufferedInputStream(socket.getInputStream(), STREAM_BUFFER));
+            out = new DataOutputStream(new BufferedOutputStream(socket.getOutputStream(), STREAM_BUFFER));
         }
 
         Packet read() throws IOException {
