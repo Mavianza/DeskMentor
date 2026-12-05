@@ -35,9 +35,11 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 
 final class SessionWindow extends JFrame {
+    private record CapturedFrame(int generation, BufferedImage image, byte[] bytes) { }
     private final ClientLink link;
     private final boolean demo;
     private final PicturePanel picture;
@@ -65,6 +67,8 @@ final class SessionWindow extends JFrame {
     private BufferedImage displayedImage;
     private boolean connected = true;
     private boolean paired;
+    private final StepSync stepSync = new StepSync();
+    private final AtomicReference<CapturedFrame> pendingCapture = new AtomicReference<>();
 
     SessionWindow(ClientLink link, boolean demo) {
         super("DeskMentor | " + (link.owner ? "Pengguna" : "Pendamping"));
@@ -219,6 +223,7 @@ final class SessionWindow extends JFrame {
 
     private void startCapture(Supplier<BufferedImage> source) {
         int generation = ++captureGeneration;
+        pendingCapture.set(null);
         capture = captures.scheduleWithFixedDelay(new Runnable() {
             private byte[] previous;
 
@@ -228,7 +233,9 @@ final class SessionWindow extends JFrame {
                     byte[] bytes = Capture.jpeg(image);
                     if (!Arrays.equals(previous, bytes)) {
                         previous = bytes;
-                        SwingUtilities.invokeLater(() -> publish(generation, image, bytes));
+                        if (pendingCapture.getAndSet(new CapturedFrame(generation, image, bytes)) == null) {
+                            SwingUtilities.invokeLater(SessionWindow.this::flushPendingCapture);
+                        }
                     }
                 } catch (IOException | RuntimeException error) {
                     SwingUtilities.invokeLater(() -> {
@@ -243,6 +250,13 @@ final class SessionWindow extends JFrame {
         setStatus(demo ? "Contoh suara dibagikan. Coba ganti perangkat keluaran."
                 : "Area layar dibagikan dan diperbarui otomatis.");
         updateActions();
+    }
+
+    private void flushPendingCapture() {
+        CapturedFrame pending = pendingCapture.getAndSet(null);
+        if (pending != null) {
+            publish(pending.generation(), pending.image(), pending.bytes());
+        }
     }
 
     private void publish(int generation, BufferedImage image, byte[] bytes) {
@@ -261,6 +275,7 @@ final class SessionWindow extends JFrame {
 
     private void stopCapture(boolean informPeer) {
         captureGeneration++;
+        pendingCapture.set(null);
         if (capture != null) {
             capture.cancel(false);
             capture = null;
@@ -297,6 +312,14 @@ final class SessionWindow extends JFrame {
         switch (packet.kind()) {
             case PEER_JOINED, PEER_LEFT -> {
                 paired = packet.kind() == Kind.PEER_JOINED;
+                if (packet.kind() == Kind.PEER_LEFT) {
+                    stepSync.onPeerDisconnected();
+                } else {
+                    StepSync.ActiveInstruction active = stepSync.onPeerRejoined(false);
+                    if (active != null && active.uncertainAfterReconnect()) {
+                        setStatus("Pendamping bergabung kembali. Pastikan status instruksi aktif sebelum melanjutkan.");
+                    }
+                }
                 showPeer();
                 updateActions();
             }
@@ -306,7 +329,9 @@ final class SessionWindow extends JFrame {
                 setStatus("Pengguna menghentikan berbagi.");
             }
             case POINTER, MARK -> {
-                picture.showAnnotation(packet);
+                if (stepSync.isCurrentFrame(packet.frame())) {
+                    picture.showAnnotation(packet);
+                }
             }
             case CHAT -> {
                 addChat(link.owner ? "Pendamping" : "Pengguna", packet.text());
@@ -316,9 +341,69 @@ final class SessionWindow extends JFrame {
     }
 
     private void showFrame(int id, BufferedImage image) {
-        displayedFrame = id;
-        displayedImage = image;
-        picture.showFrame(id, image);
+        if (id > 0 && image != null) {
+            if (!stepSync.registerFrame(id, image)) {
+                return;
+            }
+            BufferedImage snapshot = stepSync.snapshotFor(id);
+            displayedFrame = id;
+            displayedImage = snapshot;
+            picture.showFrame(id, snapshot);
+        } else {
+            stepSync.clearLiveFrame();
+            displayedFrame = 0;
+            displayedImage = null;
+            picture.showFrame(0, null);
+        }
+    }
+
+    StepSync stepSync() {
+        return stepSync;
+    }
+
+    StepSync.InstructionStatus onInstructionReceived(
+            String stepId, int revision, int frameId, Float x, Float y, String text) {
+        if (!SwingUtilities.isEventDispatchThread()) {
+            throw new IllegalStateException("Penerimaan instruksi harus pada event thread.");
+        }
+        StepSync.InstructionStatus outcome = stepSync.acceptInstruction(stepId, revision, frameId, x, y, text);
+        if (outcome == StepSync.InstructionStatus.ACCEPTED
+                || outcome == StepSync.InstructionStatus.REVISED) {
+            StepSync.ActiveInstruction active = stepSync.activeInstruction();
+            picture.showLockedSnapshot(active.snapshot(), active.x(), active.y());
+            setStatus(outcome == StepSync.InstructionStatus.REVISED
+                    ? "Revisi instruksi diterima."
+                    : "Instruksi aktif diterima.");
+        } else if (outcome == StepSync.InstructionStatus.REJECTED_MISSING_SNAPSHOT) {
+            setStatus("Gambar untuk instruksi tidak tersedia.");
+        }
+        return outcome;
+    }
+
+    StepSync.OutcomeStatus onInstructionNotYet(String stepId, int revision) {
+        if (!SwingUtilities.isEventDispatchThread()) {
+            throw new IllegalStateException("Status belum berhasil harus pada event thread.");
+        }
+        StepSync.OutcomeStatus outcome = stepSync.markNotYet(stepId, revision);
+        if (outcome == StepSync.OutcomeStatus.MARKED_NEEDS_REVISION) {
+            setStatus("Menunggu revisi instruksi dari pendamping.");
+        }
+        return outcome;
+    }
+
+    StepSync.OutcomeStatus onInstructionDone(
+            String stepId, int revision, StepSync.StepRecorder recorder) {
+        if (!SwingUtilities.isEventDispatchThread()) {
+            throw new IllegalStateException("Konfirmasi selesai harus pada event thread.");
+        }
+        StepSync.OutcomeStatus outcome = stepSync.confirmDone(stepId, revision, recorder);
+        if (outcome == StepSync.OutcomeStatus.RECORDED_SEND_DONE) {
+            picture.clearLockedSnapshot();
+            setStatus("Langkah selesai tercatat.");
+        } else if (outcome == StepSync.OutcomeStatus.RECORD_FAILED) {
+            setStatus("Pencatatan langkah gagal. Status selesai belum dikirim.");
+        }
+        return outcome;
     }
 
     private void sendChat() {
