@@ -1,7 +1,11 @@
 package deskmentor;
 
+import javax.imageio.IIOImage;
 import javax.imageio.ImageIO;
 import javax.imageio.ImageReader;
+import javax.imageio.ImageWriteParam;
+import javax.imageio.ImageWriter;
+import javax.imageio.stream.ImageOutputStream;
 import javax.imageio.stream.MemoryCacheImageInputStream;
 import javax.swing.JFrame;
 import javax.swing.JLabel;
@@ -32,6 +36,9 @@ import java.util.function.Supplier;
 
 final class Capture {
     private static final int IMAGE_EDGE = 1_200;
+    // Kualitas JPEG 72% menjaga ukuran stream tetap hemat sekaligus mencegah pergeseran warna gelap saat ekspor panduan.
+    private static final float JPEG_QUALITY = 0.72f;
+    private static final int JPEG_INITIAL_BUFFER = 64 * 1024;
 
     static Supplier<BufferedImage> chooseArea(JFrame parent) throws AWTException {
         GraphicsConfiguration configuration = parent.getGraphicsConfiguration();
@@ -131,14 +138,35 @@ final class Capture {
     }
 
     static byte[] jpeg(BufferedImage image) throws IOException {
-        ByteArrayOutputStream output = new ByteArrayOutputStream();
-        if (!ImageIO.write(image, "jpg", output)) {
+        if (image == null) {
+            throw new IOException("Gambar kosong tidak dapat disandi.");
+        }
+        // Buffer awal 64 KiB mengurangi realokasi array saat menyandi screenshot ke byte[] (Modul 1).
+        ByteArrayOutputStream output = new ByteArrayOutputStream(JPEG_INITIAL_BUFFER);
+        Iterator<ImageWriter> writers = ImageIO.getImageWritersByFormatName("jpg");
+        if (!writers.hasNext()) {
             throw new IOException("Penyandi JPEG tidak tersedia.");
+        }
+        ImageWriter writer = writers.next();
+        try (ImageOutputStream ios = ImageIO.createImageOutputStream(output)) {
+            writer.setOutput(ios);
+            ImageWriteParam param = writer.getDefaultWriteParam();
+            if (param.canWriteCompressed()) {
+                param.setCompressionMode(ImageWriteParam.MODE_EXPLICIT);
+                param.setCompressionQuality(JPEG_QUALITY);
+            }
+            writer.write(null, new IIOImage(image, null, null), param);
+        } finally {
+            writer.dispose();
         }
         return output.toByteArray();
     }
 
     static BufferedImage decode(byte[] image) throws IOException {
+        // Validasi data biner sebelum membuka stream pembacaan gambar agar data kosong/berlebih cepat ditolak.
+        if (image == null || image.length == 0 || image.length > Wire.MAX_IMAGE_BYTES) {
+            throw new IOException("Ukuran data gambar tidak valid.");
+        }
         try (var stream = new MemoryCacheImageInputStream(new ByteArrayInputStream(image))) {
             Iterator<ImageReader> readers = ImageIO.getImageReaders(stream);
             if (!readers.hasNext()) {

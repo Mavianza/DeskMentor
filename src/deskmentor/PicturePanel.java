@@ -20,6 +20,8 @@ import java.awt.image.BufferedImage;
 import java.util.function.Predicate;
 
 final class PicturePanel extends JPanel {
+    // Ambang gerak minimal agar pergerakan mouse sangat kecil tidak membanjiri stream jaringan.
+    private static final float POINTER_EPSILON = 0.002f;
     private BufferedImage image;
     private int frame;
     private int highestFrame;
@@ -41,6 +43,9 @@ final class PicturePanel extends JPanel {
         setCursor(Cursor.getPredefinedCursor(Cursor.CROSSHAIR_CURSOR));
         MouseAdapter mouse = new MouseAdapter() {
             private long lastSent;
+            private int lastFrame = -1;
+            private float lastX = -1f;
+            private float lastY = -1f;
 
             @Override public void mouseMoved(MouseEvent event) {
                 if (System.nanoTime() - lastSent >= 50_000_000) {
@@ -63,10 +68,18 @@ final class PicturePanel extends JPanel {
                 if (bounds.contains(event.getPoint())) {
                     float x = normalize(event.getX() - bounds.x, bounds.width);
                     float y = normalize(event.getY() - bounds.y, bounds.height);
-                    Packet packet = Packet.mark(kind, frame, x, y);
-                    if (annotate.test(packet)) {
-                        showAnnotation(packet);
+                    if (kind == Kind.POINTER) {
+                        if (frame == lastFrame
+                                && Math.abs(x - lastX) <= POINTER_EPSILON
+                                && Math.abs(y - lastY) <= POINTER_EPSILON) {
+                            return;
+                        }
+                        lastFrame = frame;
+                        lastX = x;
+                        lastY = y;
                     }
+                    Packet packet = Packet.mark(kind, frame, x, y);
+                    if (annotate.test(packet)) showAnnotation(packet);
                 }
             }
         };
