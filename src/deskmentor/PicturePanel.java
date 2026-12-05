@@ -34,8 +34,8 @@ final class PicturePanel extends JPanel {
      *                 (hanya yang diterima digambar). null berarti panel hanya menampilkan.
      */
     PicturePanel(Predicate<Packet> annotate) {
-        setBackground(new Color(24, 33, 47));
-        setPreferredSize(new Dimension(410, 310));
+        setBackground(UiTheme.CANVAS_BG);
+        setPreferredSize(new Dimension(430, 320));
         getAccessibleContext().setAccessibleName("Tampilan bersama");
         if (annotate == null) {
             return;

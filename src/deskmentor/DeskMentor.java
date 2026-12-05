@@ -46,9 +46,9 @@ public final class DeskMentor {
                 // Swing's default look and feel can still render the demo.
             }
             if (args.length > 0 && args[0].equals("--demo")) {
-                openDemo();
+                UiLobby.openDemo();
             } else {
-                openLobby();
+                UiLobby.open();
             }
         });
     }
