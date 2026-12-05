@@ -97,7 +97,12 @@ final class SessionWindow extends JFrame {
         paired = !link.owner;
         picture = new PicturePanel(link.owner ? null : this::annotateLocally);
         setDefaultCloseOperation(DO_NOTHING_ON_CLOSE);
-        setDraftListener((id, image, x, y) -> recordMarkedStep(new Guide.Step(image, x, y, "")));
+        setDraftListener((id, image, x, y) -> {
+            guide.recordMarked(id, new Guide.Step(image, x, y, ""));
+            reviewed = false;
+            export.setText("Ekspor panduan (" + guide.snapshot().size() + ")");
+            updateActions();
+        });
         setReviewHandler(this::reviewGuide);
         setMinimumSize(new Dimension(565, 480));
         setContentPane(buildContent());
@@ -291,9 +296,8 @@ final class SessionWindow extends JFrame {
             setStatus("Pendamping sedang meninjau tutorial.");
             return;
         }
-        if (captureSource == null && !chooseCaptureArea()) {
-            return;
-        }
+        boolean areaJustChosen = captureSource == null;
+        if (areaJustChosen && !chooseCaptureArea()) return;
         Supplier<BufferedImage> source = captureSource;
         int generation = captureGeneration;
         capturing = true;
@@ -301,9 +305,14 @@ final class SessionWindow extends JFrame {
         updateActions();
         captures.execute(() -> {
             try {
+                // Biarkan animasi penutupan dialog area selesai sebelum Robot menangkap desktop.
+                if (areaJustChosen) Thread.sleep(400);
                 BufferedImage image = Capture.forWire(source.get());
                 byte[] bytes = Capture.jpeg(image);
                 SwingUtilities.invokeLater(() -> screenshotReady(generation, image, bytes));
+            } catch (InterruptedException error) {
+                Thread.currentThread().interrupt();
+                SwingUtilities.invokeLater(() -> screenshotFailed(generation));
             } catch (IOException | RuntimeException error) {
                 SwingUtilities.invokeLater(() -> screenshotFailed(generation));
             }

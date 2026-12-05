@@ -15,6 +15,8 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.Objects;
+import java.util.HashMap;
+import java.util.Map;
 
 final class Guide {
     record Step(BufferedImage image, Float x, Float y, String text) {
@@ -29,19 +31,35 @@ final class Guide {
 
     private final List<Step> steps = new ArrayList<>();
     private final Set<String> recordedIds = new HashSet<>();
+    private final Map<Integer, Integer> markedFrames = new HashMap<>();
     private int exportedCount;
 
     boolean record(String id, Step step) {
         if (id == null || id.isBlank()) throw new IllegalArgumentException("ID langkah diperlukan.");
         Objects.requireNonNull(step);
         if (recordedIds.contains(id)) return false;
+        steps.add(copyStep(step));
+        recordedIds.add(id);
+        return true;
+    }
+
+    void recordMarked(int frame, Step step) {
+        Integer index = markedFrames.get(frame);
+        if (index == null) {
+            record("frame-" + frame, step);
+            markedFrames.put(frame, steps.size() - 1);
+        } else {
+            steps.set(index, copyStep(step));
+            exportedCount = Math.min(exportedCount, index);
+        }
+    }
+
+    private static Step copyStep(Step step) {
         BufferedImage image = new BufferedImage(step.image().getWidth(), step.image().getHeight(), BufferedImage.TYPE_INT_RGB);
         Graphics2D graphics = image.createGraphics();
         graphics.drawImage(step.image(), 0, 0, null);
         graphics.dispose();
-        steps.add(new Step(image, step.x(), step.y(), step.text()));
-        recordedIds.add(id);
-        return true;
+        return new Step(image, step.x(), step.y(), step.text());
     }
 
     List<Step> snapshot() { return List.copyOf(steps); }

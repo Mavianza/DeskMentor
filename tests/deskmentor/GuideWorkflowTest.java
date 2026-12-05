@@ -47,6 +47,9 @@ public class GuideWorkflowTest {
                 edt(() -> { windows[0] = new SessionWindow(user, false); windows[1] = new SessionWindow(mentor, false); });
                 waitFor(() -> (boolean) get(windows[0], "paired"));
                 edt(() -> { try {
+                    BufferedImage frame = new BufferedImage(60, 60, BufferedImage.TYPE_INT_RGB);
+                    call(windows[0], "showFrame", new Class<?>[]{int.class, BufferedImage.class}, 1, frame);
+                    call(windows[1], "showFrame", new Class<?>[]{int.class, BufferedImage.class}, 1, frame);
                     call(windows[1], "recordMarkedStep", new Class<?>[]{Guide.Step.class},
                             new Guide.Step(new BufferedImage(60, 60, BufferedImage.TYPE_INT_RGB), .5f, .5f, ""));
                     Guide guide = (Guide) get(windows[1], "guide");

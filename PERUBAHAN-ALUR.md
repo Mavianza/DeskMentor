@@ -16,10 +16,10 @@ Tidak ada capture berkala dalam target. Tidak ada pengambilan teks dari chat, to
 
 - **Tersedia pada branch ini:** sesi, `FRAME`, `MARK`, `POINTER`, chat, dan draf Pendamping dengan salinan gambar setiap tanda. Pendamping dapat membuka HTML untuk review dan mengirimkannya dengan `TUTORIAL_HTML`; Pengguna menerima HTML di memori, mengirim `TUTORIAL_RECEIVED`, lalu dapat memilih lokasi untuk menyimpan dan membuka file. `REVIEW` menampilkan status pada Pengguna. ACK hanya membuktikan penerimaan di memori, bukan penyimpanan ke disk. Dialog keluar dan status ekspor melindungi draf Pendamping.
 - Jendela sesi normal Pengguna dan Pendamping terbuka maksimal pada area kerja Windows; lobi dan dialog tetap normal, dan tata letak demo dua jendela tetap menggunakan pengaturan semula.
-- **Belum terintegrasi:** kode sesi yang ada masih menjalankan capture berkala 900 ms. Ini perilaku lama sementara, bukan alur target atau mode baru; anggota 3 perlu menggantinya dengan pengiriman satu screenshot per permintaan dan menghubungkan `NEXT_SCREEN` serta notifikasinya. Alur akhir tetap memerlukan uji dua perangkat dan integrasi lengkap.
-- `MARK` yang dikirim dari Pendamping disimpan berdasarkan gambar yang ditampilkan di Pendamping; gambar langkah adalah salinan sehingga tidak berubah ketika frame berikutnya tampil. Saat kode lama masih mengirim frame berkala, server dapat menolak tanda untuk frame lama; pencatatan lokal tidak membuktikan tanda telah tiba pada Pengguna. Anggota 1–3 perlu memastikan konsistensi frame, tanda, urutan langkah, dan perilaku koneksi.
+- Screenshot dikirim sekali atas tindakan Pengguna; `NEXT_SCREEN` memberi notifikasi tanpa mengambil screenshot otomatis. Alur masih memerlukan verifikasi dua perangkat.
+- `MARK` disimpan berdasarkan gambar yang ditampilkan di Pendamping; salinan langkah tetap tersedia saat frame berikutnya tampil. Tanda baru pada frame yang sama menggantikan tanda sebelumnya dalam draf.
 - Draf berada di memori Pendamping sampai diekspor. Ekspor atau transfer yang gagal mempertahankan draf; jika ACK tidak tiba, perlu menyambungkan ulang sebelum mencoba lagi. Tutorial yang diterima tetap di memori Pengguna jika penyimpanan gagal. Jangan ambil teks chat untuk tutorial.
-- Branch TCP `39f6d43` sudah digabung bersama basis sinkronisasi `04d5ed5`. `StepSync` masih memuat API rancangan instruksi lama; anggota 3 perlu meninjau penyesuaiannya terhadap Opsi 2 tanpa menghapus sinkronisasi yang masih relevan.
+- Kontribusi TCP, sinkronisasi, Stream, File I/O, dan GUI digabung pada branch integrasi dengan satu `SessionWindow` dan satu `PicturePanel`.
 
 ## Pembagian tugas empat anggota
 
@@ -60,5 +60,5 @@ Tidak ada capture berkala dalam target. Tidak ada pengambilan teks dari chat, to
 `SessionWindow.java` digunakan anggota 3–4; `ClientLink.java` dan `RelayServer.java` digunakan anggota 1–3; `Wire.java` dikoordinasikan anggota 2; `Capture.java` dan `PicturePanel.java` dikoordinasikan anggota 3; `Guide.java` dikoordinasikan anggota 4. Sepakati area edit dan jangan menimpa branch anggota lain.
 
 1. Anggota 1–4 meninjau kontrak TCP yang tersedia, batas ukuran dan urutan untuk screenshot berikutnya, review dan HTML final.
-2. Anggota 3 mengintegrasikan pengiriman screenshot satu kali dan notifikasi Next Screen; anggota 2 meninjau format stream, dan anggota 4 menyesuaikan integrasi panduan bila diperlukan.
+2. Pertahankan pengiriman screenshot satu kali, notifikasi Next Screen dan transfer panduan saat penggabungan berikutnya.
 3. Uji sesi nyata dua perangkat: beberapa screenshot dan tanda, Next Screen, chat/penunjuk, review, transfer final, unduh dan buka HTML, serta kegagalan penyimpanan dan koneksi.

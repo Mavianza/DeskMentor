@@ -17,6 +17,12 @@ public class GuideTest {
         check((automatic.snapshot().get(0).image().getRGB(10, 10) & 0xffffff) == 0,
                 "marked screenshot survives the next frame");
         image.setRGB(10, 10, 0);
+        Guide marks = new Guide();
+        marks.recordMarked(1, new Guide.Step(image, .2f, .2f, ""));
+        marks.markExported(marks.snapshot());
+        marks.recordMarked(1, new Guide.Step(image, .8f, .8f, ""));
+        check(marks.snapshot().size() == 1 && marks.snapshot().get(0).x() == .8f && marks.hasUnexported(),
+                "new mark replaces same frame and becomes unexported");
         check(guide.record("step-1", new Guide.Step(image, null, null, "First")), "first record");
         image.setRGB(50, 32, 0xffffff);
         check(!guide.record("step-1", new Guide.Step(image, null, null, "duplicate")), "duplicate rejected");
