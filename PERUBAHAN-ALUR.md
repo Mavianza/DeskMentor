@@ -14,12 +14,12 @@ Tidak ada capture berkala dalam target. Tidak ada pengambilan teks dari chat, to
 
 ## Status implementasi dan kebutuhan integrasi
 
-- **Tersedia pada branch ini:** sesi dan `FRAME`, `MARK`, `POINTER`, chat; pencatatan lokal di Pendamping saat memberi tanda pada frame yang ditampilkan; penyalinan gambar setiap langkah; ekspor HTML lokal dan pembukaannya di Pendamping. Ekspor lokal dapat dipakai untuk meninjau draf, tetapi bukan pengiriman tutorial kepada Pengguna. Dialog keluar dan status ekspor tetap melindungi draf Pendamping.
+- **Tersedia pada branch ini:** sesi, `FRAME`, `MARK`, `POINTER`, chat, dan draf Pendamping dengan salinan gambar setiap tanda. Pendamping dapat membuka HTML untuk review dan mengirimkannya dengan `TUTORIAL_HTML`; Pengguna menerima HTML di memori, mengirim `TUTORIAL_RECEIVED`, lalu dapat memilih lokasi untuk menyimpan dan membuka file. `REVIEW` menampilkan status pada Pengguna. ACK hanya membuktikan penerimaan di memori, bukan penyimpanan ke disk. Dialog keluar dan status ekspor melindungi draf Pendamping.
 - Jendela sesi normal Pengguna dan Pendamping terbuka maksimal pada area kerja Windows; lobi dan dialog tetap normal, dan tata letak demo dua jendela tetap menggunakan pengaturan semula.
-- **Belum terintegrasi:** kode sesi yang ada masih menjalankan capture berkala 900 ms. Ini perilaku lama sementara, bukan alur target atau mode baru; anggota 1–3 perlu menggantinya dengan pengiriman satu screenshot per permintaan. `Next Screen`, notifikasi, status review, pengiriman HTML final, serta unduh dan buka pada Pengguna belum tersedia. Jangan menyatakan alur final sudah berfungsi sebelum integrasi.
+- **Belum terintegrasi:** kode sesi yang ada masih menjalankan capture berkala 900 ms. Ini perilaku lama sementara, bukan alur target atau mode baru; anggota 3 perlu menggantinya dengan pengiriman satu screenshot per permintaan dan menghubungkan `NEXT_SCREEN` serta notifikasinya. Alur akhir tetap memerlukan uji dua perangkat dan integrasi lengkap.
 - `MARK` yang dikirim dari Pendamping disimpan berdasarkan gambar yang ditampilkan di Pendamping; gambar langkah adalah salinan sehingga tidak berubah ketika frame berikutnya tampil. Saat kode lama masih mengirim frame berkala, server dapat menolak tanda untuk frame lama; pencatatan lokal tidak membuktikan tanda telah tiba pada Pengguna. Anggota 1–3 perlu memastikan konsistensi frame, tanda, urutan langkah, dan perilaku koneksi.
-- Draf berada di memori Pendamping sampai diekspor. Ekspor yang gagal mempertahankan langkah dan status belum diekspor. Jangan ambil teks chat untuk tutorial.
-- Branch anggota 3 `feature/sync-multithreading` yang terakhir tersedia secara lokal pada `04d5ed5` memiliki `StepSync` dan perubahan sinkronisasi berdasarkan rancangan instruksi lama. Branch tersebut belum digabung; anggota 3 perlu meninjau dan menyesuaikannya terhadap Opsi 2 tanpa menghapus pekerjaan yang masih relevan. Status remote terbaru perlu diverifikasi bila akses tersedia.
+- Draf berada di memori Pendamping sampai diekspor. Ekspor atau transfer yang gagal mempertahankan draf; jika ACK tidak tiba, perlu menyambungkan ulang sebelum mencoba lagi. Tutorial yang diterima tetap di memori Pengguna jika penyimpanan gagal. Jangan ambil teks chat untuk tutorial.
+- Branch TCP `39f6d43` sudah digabung bersama basis sinkronisasi `04d5ed5`. `StepSync` masih memuat API rancangan instruksi lama; anggota 3 perlu meninjau penyesuaiannya terhadap Opsi 2 tanpa menghapus sinkronisasi yang masih relevan.
 
 ## Pembagian tugas empat anggota
 
@@ -49,9 +49,9 @@ Tidak ada capture berkala dalam target. Tidak ada pengambilan teks dari chat, to
 
 ### 4. Saya — File I/O dan tutorial
 
-- **Tugas:** simpan draf bertanda di Pendamping, pertahankan salinan tiap screenshot, sediakan ekspor untuk peninjauan, dan integrasikan penyimpanan/akses HTML final di Pengguna setelah jalur transfer tersedia.
+- **Tugas:** simpan draf bertanda di Pendamping, pertahankan salinan tiap screenshot, sediakan ekspor untuk peninjauan, dan pertahankan penyimpanan serta akses HTML final di Pengguna.
 - **File:** `Guide.java`, bagian pencatatan, ekspor dan buka di `SessionWindow.java`, serta `tests/deskmentor/GuideTest.java`.
-- **Ketergantungan:** memerlukan event review dan HTML final dari anggota 1–3; sepakati titik serah dan penanganan kegagalan. Tidak menyalin chat otomatis.
+- **Ketergantungan:** menggunakan event review dan transfer HTML dari TCP; koordinasikan batas dan penanganan kegagalan dengan anggota 1–3. Tidak menyalin chat otomatis.
 - **Batas:** tidak mengimplementasikan socket, protokol atau sinkronisasi anggota lain. Ekspor lokal Pendamping belum berarti tutorial sudah dikirim.
 - **Berhasil jika:** draf memuat screenshot dan tanda yang benar setelah screenshot berikutnya, ekspor dapat dibuka, kegagalan tidak membuang draf, dan setelah integrasi Pengguna dapat mengunduh serta membuka HTML final.
 
@@ -59,6 +59,6 @@ Tidak ada capture berkala dalam target. Tidak ada pengambilan teks dari chat, to
 
 `SessionWindow.java` digunakan anggota 3–4; `ClientLink.java` dan `RelayServer.java` digunakan anggota 1–3; `Wire.java` dikoordinasikan anggota 2; `Capture.java` dan `PicturePanel.java` dikoordinasikan anggota 3; `Guide.java` dikoordinasikan anggota 4. Sepakati area edit dan jangan menimpa branch anggota lain.
 
-1. Anggota 1–3 dan 4 menyepakati pesan, batas ukuran, urutan dan titik integrasi untuk screenshot berikutnya, review dan HTML final.
-2. Anggota 1–3 mengintegrasikan pengiriman screenshot satu kali, notifikasi, status dan transfer; anggota 4 menghubungkan draf, ekspor, penyimpanan dan pembukaan tutorial pada titik yang disepakati.
+1. Anggota 1–4 meninjau kontrak TCP yang tersedia, batas ukuran dan urutan untuk screenshot berikutnya, review dan HTML final.
+2. Anggota 3 mengintegrasikan pengiriman screenshot satu kali dan notifikasi Next Screen; anggota 2 meninjau format stream, dan anggota 4 menyesuaikan integrasi panduan bila diperlukan.
 3. Uji sesi nyata dua perangkat: beberapa screenshot dan tanda, Next Screen, chat/penunjuk, review, transfer final, unduh dan buka HTML, serta kegagalan penyimpanan dan koneksi.

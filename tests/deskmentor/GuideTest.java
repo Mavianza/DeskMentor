@@ -38,6 +38,13 @@ public class GuideTest {
             try { Guide.write(dir.resolve("blocker").resolve("x.html"), guide.snapshot()); throw new AssertionError("failure expected"); }
             catch (java.io.IOException expected) { }
             check(guide.hasUnexported(), "failure retains pending steps");
+            byte[] received = "<html>tutorial final</html>".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            Path saved = dir.resolve("received.html");
+            Guide.saveReceived(saved, received);
+            check(java.util.Arrays.equals(received, Files.readAllBytes(saved)), "received HTML saved unchanged");
+            try { Guide.saveReceived(dir.resolve("blocker").resolve("received.html"), received); throw new AssertionError("save failure expected"); }
+            catch (java.io.IOException expected) { }
+            check(java.util.Arrays.equals(received, Files.readAllBytes(saved)), "failed save retains earlier file");
             Path marked = dir.resolve("marked.html");
             Guide.write(marked, guide.snapshot());
             String markedHtml = Files.readString(marked);
