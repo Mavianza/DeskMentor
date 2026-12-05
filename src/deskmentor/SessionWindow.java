@@ -4,6 +4,7 @@ import deskmentor.Wire.Kind;
 import deskmentor.Wire.Packet;
 
 import javax.swing.BorderFactory;
+import javax.swing.ImageIcon;
 import javax.swing.JButton;
 import javax.swing.JFrame;
 import javax.swing.JLabel;
@@ -28,17 +29,12 @@ import java.awt.image.BufferedImage;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.concurrent.ScheduledExecutorService;
-import java.util.concurrent.ScheduledFuture;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 
 final class SessionWindow extends JFrame {
-    private record CapturedFrame(int generation, BufferedImage image, byte[] bytes) { }
     private final ClientLink link;
     private final boolean demo;
     private final PicturePanel picture;
@@ -47,19 +43,22 @@ final class SessionWindow extends JFrame {
     private final JTextArea conversation = new JTextArea(10, 18);
     private final JTextField draft = new JTextField(11);
     private final JButton send = new JButton("Kirim");
-    private final JButton share = new JButton();
+    private final JButton shot = new JButton("Ambil screenshot");
+    private final JButton chooseArea = new JButton("Pilih area");
+    private final JButton next = new JButton("Next Screen");
+    private final JButton review = new JButton("Review tutorial");
     private final JButton toggleAudio = new JButton("Ganti perangkat contoh");
     private final JButton saveStep = new JButton("Simpan langkah");
     private final JButton export = new JButton("Ekspor panduan");
     private final JButton leave = new JButton("Keluar sesi");
     private final List<Guide.Step> steps = new ArrayList<>();
-    private final ScheduledExecutorService captures = Executors.newSingleThreadScheduledExecutor(
+    private final ExecutorService captures = Executors.newSingleThreadExecutor(
             task -> DeskMentor.daemon("screen-capture", task));
 
     private volatile boolean headset;
-    private ScheduledFuture<?> capture;
+    private Supplier<BufferedImage> captureSource;
     private int captureGeneration;
-    private int nextFrame;
+    private boolean capturing;
     private int displayedFrame;
     private BufferedImage displayedImage;
     private Guide.Step lastMark;
@@ -67,14 +66,15 @@ final class SessionWindow extends JFrame {
     private boolean connected = true;
     private boolean paired;
     private final StepSync stepSync = new StepSync();
-    private final AtomicReference<CapturedFrame> pendingCapture = new AtomicReference<>();
+    private StepSync.DraftListener draftListener;
+    private Runnable reviewHandler;
 
     SessionWindow(ClientLink link, boolean demo) {
         super("DeskMentor | " + (link.owner ? "Pengguna" : "Pendamping"));
         this.link = link;
         this.demo = demo;
         paired = !link.owner;
-        picture = new PicturePanel(link.owner ? null : link::send);
+        picture = new PicturePanel(link.owner ? null : this::annotateLocally);
         setDefaultCloseOperation(DISPOSE_ON_CLOSE);
         setMinimumSize(new Dimension(565, 480));
         setContentPane(buildContent());
@@ -131,16 +131,31 @@ final class SessionWindow extends JFrame {
         JPanel pictureActions = new JPanel(new FlowLayout(FlowLayout.LEADING, 5, 1));
         pictureActions.setOpaque(false);
         if (link.owner) {
-            share.addActionListener(event -> toggleSharing());
-            pictureActions.add(share);
+            shot.addActionListener(event -> takeScreenshot());
+            pictureActions.add(shot);
             if (demo) {
                 toggleAudio.addActionListener(event -> headset = !headset);
                 pictureActions.add(toggleAudio);
+            } else {
+                chooseArea.addActionListener(event -> changeArea());
+                pictureActions.add(chooseArea);
             }
         } else {
-            pictureActions.add(new JLabel("Gerakkan penunjuk. Klik pada gambar untuk menaruh lingkaran."));
+            next.addActionListener(event -> requestNextScreen());
+            review.addActionListener(event -> requestReview());
+            pictureActions.add(next);
+            pictureActions.add(review);
         }
-        screen.add(pictureActions, BorderLayout.SOUTH);
+        if (!link.owner) {
+            JLabel hint = new JLabel("Gerakkan penunjuk. Klik pada gambar untuk menaruh lingkaran.");
+            JPanel south = new JPanel(new BorderLayout());
+            south.setOpaque(false);
+            south.add(hint, BorderLayout.NORTH);
+            south.add(pictureActions, BorderLayout.SOUTH);
+            screen.add(south, BorderLayout.SOUTH);
+        } else {
+            screen.add(pictureActions, BorderLayout.SOUTH);
+        }
         page.add(screen);
 
         JPanel chat = new JPanel(new BorderLayout(5, 7));
@@ -181,104 +196,179 @@ final class SessionWindow extends JFrame {
         return page;
     }
 
+    /** Mode demo: siapkan contoh tampilan dan kirim screenshot pertama. */
     void startExample() {
-        startCapture(() -> Capture.audioExample(headset));
+        captureSource = () -> Capture.audioExample(headset);
+        takeScreenshot();
     }
 
-    private void toggleSharing() {
-        if (capture != null) {
-            stopCapture(true);
-            setStatus("Berbagi layar dihentikan.");
-            return;
-        }
+    /** Titik sambung draft tutorial (bagian 4). Dipanggil di event thread, sekali per tanda yang diterima. */
+    void setDraftListener(StepSync.DraftListener listener) {
+        this.draftListener = listener;
+    }
+
+    /** Titik sambung layar review (bagian 4). Dipanggil di event thread setelah REVIEW terkirim. */
+    void setReviewHandler(Runnable handler) {
+        this.reviewHandler = handler;
+    }
+
+    // ---- Pengguna: screenshot manual --------------------------------------
+
+    private boolean chooseCaptureArea() {
         if (demo) {
-            startExample();
-            return;
+            captureSource = () -> Capture.audioExample(headset);
+            return true;
         }
         try {
             Supplier<BufferedImage> source = Capture.chooseArea(this);
-            if (source != null && connected) {
-                startCapture(source);
+            if (source == null || !connected) {
+                return false;
             }
+            captureSource = source;
+            return true;
         } catch (AWTException | RuntimeException error) {
             setStatus("Area layar tidak bisa diambil.");
+            return false;
         }
     }
 
-    private void startCapture(Supplier<BufferedImage> source) {
-        int generation = ++captureGeneration;
-        pendingCapture.set(null);
-        capture = captures.scheduleWithFixedDelay(new Runnable() {
-            private byte[] previous;
+    private void changeArea() {
+        if (connected && !capturing && chooseCaptureArea()) {
+            setStatus("Area diganti. Tekan Ambil screenshot.");
+        }
+    }
 
-            @Override public void run() {
-                try {
-                    BufferedImage image = Capture.forWire(source.get());
-                    byte[] bytes = Capture.jpeg(image);
-                    if (!Arrays.equals(previous, bytes)) {
-                        previous = bytes;
-                        if (pendingCapture.getAndSet(new CapturedFrame(generation, image, bytes)) == null) {
-                            SwingUtilities.invokeLater(SessionWindow.this::flushPendingCapture);
-                        }
-                    }
-                } catch (IOException | RuntimeException error) {
-                    SwingUtilities.invokeLater(() -> {
-                        if (generation == captureGeneration) {
-                            stopCapture(true);
-                            setStatus("Tangkapan layar tidak bisa diperbarui.");
-                        }
-                    });
-                }
+    private void takeScreenshot() {
+        if (!link.owner || !connected || capturing) {
+            return;
+        }
+        if (stepSync.phase() == StepSync.Phase.REVIEWING) {
+            setStatus("Pendamping sedang meninjau tutorial.");
+            return;
+        }
+        if (captureSource == null && !chooseCaptureArea()) {
+            return;
+        }
+        Supplier<BufferedImage> source = captureSource;
+        int generation = captureGeneration;
+        capturing = true;
+        setStatus("Mengambil screenshot...");
+        updateActions();
+        captures.execute(() -> {
+            try {
+                BufferedImage image = Capture.forWire(source.get());
+                byte[] bytes = Capture.jpeg(image);
+                SwingUtilities.invokeLater(() -> screenshotReady(generation, image, bytes));
+            } catch (IOException | RuntimeException error) {
+                SwingUtilities.invokeLater(() -> screenshotFailed(generation));
             }
-        }, 250, 900, TimeUnit.MILLISECONDS);
-        setStatus(demo ? "Contoh suara dibagikan. Coba ganti perangkat keluaran."
-                : "Area layar dibagikan dan diperbarui otomatis.");
+        });
+    }
+
+    private void screenshotFailed(int generation) {
+        capturing = false;
+        if (connected && generation == captureGeneration) {
+            setStatus("Screenshot tidak bisa diambil.");
+        }
         updateActions();
     }
 
-    private void flushPendingCapture() {
-        CapturedFrame pending = pendingCapture.getAndSet(null);
-        if (pending != null) {
-            publish(pending.generation(), pending.image(), pending.bytes());
-        }
-    }
-
-    private void publish(int generation, BufferedImage image, byte[] bytes) {
+    private void screenshotReady(int generation, BufferedImage image, byte[] bytes) {
+        capturing = false;
         if (!connected || generation != captureGeneration) {
+            updateActions();
             return;
         }
         if (bytes.length > Wire.MAX_IMAGE_BYTES) {
-            stopCapture(true);
-            setStatus("Tangkapan terlalu besar. Pilih area yang lebih kecil.");
-            return;
-        }
-        int id = ++nextFrame;
-        showFrame(id, image);
-        link.send(Packet.frame(id, bytes));
-    }
-
-    private void stopCapture(boolean informPeer) {
-        captureGeneration++;
-        pendingCapture.set(null);
-        if (capture != null) {
-            capture.cancel(false);
-            capture = null;
-        }
-        showFrame(0, null);
-        if (informPeer) {
-            link.send(Packet.signal(Kind.STOP));
+            setStatus("Screenshot terlalu besar. Pilih area yang lebih kecil.");
+        } else if (!demo && !confirmSend(image)) {
+            setStatus("Pengiriman screenshot dibatalkan.");
+        } else if (connected) {
+            int id = stepSync.publishFrame(image);
+            if (id == 0) {
+                setStatus("Pendamping sedang meninjau tutorial. Screenshot tidak dikirim.");
+            } else {
+                picture.setOverlay("");
+                displayRegistered(id);
+                link.send(Packet.frame(id, bytes));
+                setStatus("Screenshot terkirim. Menunggu tanda dari Pendamping.");
+            }
         }
         updateActions();
     }
+
+    private boolean confirmSend(BufferedImage image) {
+        Object[] options = {"Kirim", "Batal"};
+        int answer = JOptionPane.showOptionDialog(this,
+                new JLabel(new ImageIcon(Capture.resize(image, 480))),
+                "Kirim screenshot ini ke Pendamping?", JOptionPane.DEFAULT_OPTION,
+                JOptionPane.PLAIN_MESSAGE, null, options, options[0]);
+        return answer == 0;
+    }
+
+    // ---- Pendamping: anotasi, Next Screen, review -------------------------
+
+    /** Dipanggil PicturePanel untuk pointer/tanda lokal. true berarti diterima dan sudah dikirim. */
+    private boolean annotateLocally(Packet packet) {
+        if (!connected || !paired) {
+            return false;
+        }
+        if (packet.kind() != Kind.MARK) {
+            if (!stepSync.canAnnotate(packet.frame())) {
+                return false;
+            }
+            link.send(packet);
+            return true;
+        }
+        StepSync.Annotation result = stepSync.annotate(packet.frame(), packet.x(), packet.y());
+        if (!result.accepted()) {
+            return false;
+        }
+        link.send(packet);
+        StepSync.DraftListener listener = draftListener;
+        if (listener != null) {
+            listener.onScreenAnnotated(result.frameId(), result.snapshot(), result.x(), result.y());
+        }
+        setStatus("Tanda masuk draft tutorial. Tekan Next Screen untuk screenshot berikutnya.");
+        updateActions();
+        return true;
+    }
+
+    private void requestNextScreen() {
+        if (link.owner || !connected || !stepSync.requestNext()) {
+            return;
+        }
+        link.send(Packet.signal(Kind.NEXT_SCREEN));
+        picture.setOverlay("Menunggu screenshot berikutnya...");
+        setStatus("Permintaan dikirim. Menunggu Pengguna mengirim screenshot berikutnya.");
+        updateActions();
+    }
+
+    void requestReview() {
+        if (link.owner || !connected || !stepSync.enterReview()) {
+            return;
+        }
+        link.send(Packet.signal(Kind.REVIEW));
+        picture.setOverlay("Meninjau tutorial");
+        setStatus("Meninjau tutorial.");
+        updateActions();
+        Runnable handler = reviewHandler;
+        if (handler != null) {
+            handler.run();
+        }
+    }
+
+    // ---- Paket masuk -------------------------------------------------------
 
     private void receive(Packet packet) {
         if (packet.kind() == Kind.FRAME) {
             try {
                 BufferedImage image = Capture.decode(packet.image());
                 SwingUtilities.invokeLater(() -> {
-                    if (connected) {
-                        showFrame(packet.frame(), image);
-                        setStatus("Tampilan diperbarui. Tunjuk bagian yang dimaksud.");
+                    if (connected && showFrame(packet.frame(), image)) {
+                        picture.setOverlay(stepSync.phase() == StepSync.Phase.REVIEWING ? "Meninjau tutorial" : "");
+                        setStatus("Screenshot baru diterima. Tunjuk atau tandai bagian yang dimaksud.");
+                        updateActions();
                     }
                 });
             } catch (IOException error) {
@@ -297,20 +387,29 @@ final class SessionWindow extends JFrame {
             case PEER_JOINED, PEER_LEFT -> {
                 paired = packet.kind() == Kind.PEER_JOINED;
                 if (packet.kind() == Kind.PEER_LEFT) {
-                    stepSync.onPeerDisconnected();
-                } else {
-                    StepSync.ActiveInstruction active = stepSync.onPeerRejoined(false);
-                    if (active != null && active.uncertainAfterReconnect()) {
-                        setStatus("Pendamping bergabung kembali. Pastikan status instruksi aktif sebelum melanjutkan.");
+                    stepSync.onPeerLeft();
+                    if (link.owner) {
+                        picture.setOverlay("");
                     }
                 }
                 showPeer();
                 updateActions();
             }
             case SESSION_ENDED -> finish("Pengguna sudah menutup sesi.");
-            case STOP -> {
-                showFrame(0, null);
-                setStatus("Pengguna menghentikan berbagi.");
+            case NEXT_SCREEN -> {
+                if (link.owner && stepSync.onNextScreenRequested()) {
+                    picture.setOverlay("Kirim screenshot berikutnya");
+                    setStatus("Pendamping meminta screenshot berikutnya. Tekan Ambil screenshot.");
+                    Toolkit.getDefaultToolkit().beep();
+                    updateActions();
+                }
+            }
+            case REVIEW -> {
+                if (link.owner && stepSync.enterReview()) {
+                    picture.setOverlay("Pendamping meninjau tutorial");
+                    setStatus("Pendamping sedang meninjau tutorial.");
+                    updateActions();
+                }
             }
             case POINTER, MARK -> {
                 if (stepSync.isCurrentFrame(packet.frame())) {
@@ -335,70 +434,32 @@ final class SessionWindow extends JFrame {
         }
     }
 
-    private void showFrame(int id, BufferedImage image) {
+    /** Frame dari pasangan (atau 0/null untuk mengosongkan). false jika ditolak karena id tidak naik. */
+    private boolean showFrame(int id, BufferedImage image) {
         if (id > 0 && image != null) {
             if (!stepSync.registerFrame(id, image)) {
-                return;
+                return false;
             }
-            BufferedImage snapshot = stepSync.snapshotFor(id);
-            displayedFrame = id;
-            displayedImage = snapshot;
-            picture.showFrame(id, snapshot);
+            displayRegistered(id);
         } else {
             stepSync.clearLiveFrame();
             displayedFrame = 0;
             displayedImage = null;
             picture.showFrame(0, null);
         }
+        return true;
+    }
+
+    /** Tampilkan frame yang sudah terdaftar di StepSync (milik sendiri atau dari pasangan). */
+    private void displayRegistered(int id) {
+        BufferedImage snapshot = stepSync.snapshotFor(id);
+        displayedFrame = id;
+        displayedImage = snapshot;
+        picture.showFrame(id, snapshot);
     }
 
     StepSync stepSync() {
         return stepSync;
-    }
-
-    StepSync.InstructionStatus onInstructionReceived(
-            String stepId, int revision, int frameId, Float x, Float y, String text) {
-        if (!SwingUtilities.isEventDispatchThread()) {
-            throw new IllegalStateException("Penerimaan instruksi harus pada event thread.");
-        }
-        StepSync.InstructionStatus outcome = stepSync.acceptInstruction(stepId, revision, frameId, x, y, text);
-        if (outcome == StepSync.InstructionStatus.ACCEPTED
-                || outcome == StepSync.InstructionStatus.REVISED) {
-            StepSync.ActiveInstruction active = stepSync.activeInstruction();
-            picture.showLockedSnapshot(active.snapshot(), active.x(), active.y());
-            setStatus(outcome == StepSync.InstructionStatus.REVISED
-                    ? "Revisi instruksi diterima."
-                    : "Instruksi aktif diterima.");
-        } else if (outcome == StepSync.InstructionStatus.REJECTED_MISSING_SNAPSHOT) {
-            setStatus("Gambar untuk instruksi tidak tersedia.");
-        }
-        return outcome;
-    }
-
-    StepSync.OutcomeStatus onInstructionNotYet(String stepId, int revision) {
-        if (!SwingUtilities.isEventDispatchThread()) {
-            throw new IllegalStateException("Status belum berhasil harus pada event thread.");
-        }
-        StepSync.OutcomeStatus outcome = stepSync.markNotYet(stepId, revision);
-        if (outcome == StepSync.OutcomeStatus.MARKED_NEEDS_REVISION) {
-            setStatus("Menunggu revisi instruksi dari pendamping.");
-        }
-        return outcome;
-    }
-
-    StepSync.OutcomeStatus onInstructionDone(
-            String stepId, int revision, StepSync.StepRecorder recorder) {
-        if (!SwingUtilities.isEventDispatchThread()) {
-            throw new IllegalStateException("Konfirmasi selesai harus pada event thread.");
-        }
-        StepSync.OutcomeStatus outcome = stepSync.confirmDone(stepId, revision, recorder);
-        if (outcome == StepSync.OutcomeStatus.RECORDED_SEND_DONE) {
-            picture.clearLockedSnapshot();
-            setStatus("Langkah selesai tercatat.");
-        } else if (outcome == StepSync.OutcomeStatus.RECORD_FAILED) {
-            setStatus("Pencatatan langkah gagal. Status selesai belum dikirim.");
-        }
-        return outcome;
     }
 
     private void sendChat() {
@@ -470,7 +531,10 @@ final class SessionWindow extends JFrame {
         connected = false;
         paired = false;
         link.close();
-        stopCapture(false);
+        captureGeneration++;
+        capturing = false;
+        showFrame(0, null);
+        picture.setOverlay("");
         showPeer();
         leave.setText("Tutup");
         setStatus(message);
@@ -487,9 +551,13 @@ final class SessionWindow extends JFrame {
     private void updateActions() {
         send.setEnabled(connected && paired);
         draft.setEnabled(connected && paired);
-        share.setEnabled(connected);
-        share.setText(capture == null ? demo ? "Bagikan contoh" : "Bagikan area layar" : "Hentikan berbagi");
-        toggleAudio.setEnabled(connected && capture != null);
+        StepSync.Phase phase = stepSync.phase();
+        shot.setEnabled(connected && !capturing && phase != StepSync.Phase.REVIEWING);
+        shot.setText(stepSync.screenshotRequested() ? "Ambil screenshot berikutnya" : "Ambil screenshot");
+        chooseArea.setEnabled(connected && !capturing);
+        toggleAudio.setEnabled(connected);
+        next.setEnabled(connected && phase == StepSync.Phase.ANNOTATING);
+        review.setEnabled(connected && phase != StepSync.Phase.REVIEWING && stepSync.highestFrameId() > 0);
         saveStep.setEnabled(lastMark != null);
         export.setEnabled(!steps.isEmpty());
     }

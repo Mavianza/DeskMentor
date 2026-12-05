@@ -2,71 +2,61 @@ package deskmentor;
 
 import java.awt.Graphics2D;
 import java.awt.image.BufferedImage;
-import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
-import java.util.Objects;
 
 /**
- * Thread-safe coordinator for live screen frames, pinned instruction snapshots,
- * single-active-instruction state, revision flow, and idempotent completion recording.
+ * Koordinator state screenshot yang aman antar-thread untuk satu jendela sesi.
+ *
+ * <p>Alur: Pengguna mengirim screenshot satu per satu, Pendamping memberi tanda,
+ * lalu meminta screenshot berikutnya (Next Screen) atau masuk review. Kelas ini
+ * hanya menyimpan state; tidak ada I/O (jaringan, berkas, Swing) di dalam kunci.
+ * Pemanggil mengirim paket dan memanggil listener setelah metode kembali.
  */
 final class StepSync {
     private static final int DEFAULT_FRAME_HISTORY = 16;
 
     enum Phase {
-        WAITING_OUTCOME,
-        NEEDS_REVISION
+        /** Belum ada screenshot. */
+        NO_SCREEN,
+        /** Screenshot aktif tampil; Pendamping boleh menandai. */
+        ANNOTATING,
+        /** Pendamping sudah meminta screenshot berikutnya; anotasi terkunci. */
+        AWAITING_NEXT,
+        /** Pendamping meninjau tutorial; anotasi dan screenshot baru terkunci. */
+        REVIEWING
     }
 
-    enum InstructionStatus {
+    enum AnnotationStatus {
         ACCEPTED,
-        REVISED,
-        DUPLICATE_IGNORED,
-        REJECTED_ACTIVE_EXISTS,
-        REJECTED_ALREADY_DONE,
-        REJECTED_STALE_REVISION,
-        REJECTED_NOT_NEEDS_REVISION,
-        REJECTED_MISSING_SNAPSHOT,
-        REJECTED_INVALID
+        REJECTED_INVALID,
+        REJECTED_STALE_FRAME,
+        REJECTED_LOCKED
     }
 
-    enum OutcomeStatus {
-        RECORDED_SEND_DONE,
-        ALREADY_RECORDED_RESEND_DONE,
-        RECORD_FAILED,
-        RECORD_IN_PROGRESS,
-        MARKED_NEEDS_REVISION,
-        ALREADY_NEEDS_REVISION,
-        IGNORED_STALE
+    /** Hasil {@link #annotate}. Snapshot dan koordinat terisi hanya jika diterima. */
+    record Annotation(AnnotationStatus status, int frameId, BufferedImage snapshot, float x, float y) {
+        boolean accepted() {
+            return status == AnnotationStatus.ACCEPTED;
+        }
     }
 
-    record ActiveInstruction(
-            String stepId,
-            int revision,
-            int frameId,
-            Float x,
-            Float y,
-            String text,
-            BufferedImage snapshot,
-            Phase phase,
-            boolean uncertainAfterReconnect) {
-    }
+    record Mark(float x, float y) { }
 
+    /** Titik sambung ke draft tutorial. Dipanggil di luar kunci StepSync. */
     @FunctionalInterface
-    interface StepRecorder {
-        boolean record(ActiveInstruction instruction) throws Exception;
+    interface DraftListener {
+        void onScreenAnnotated(int frameId, BufferedImage snapshot, float x, float y);
     }
 
     private final int maxFrameHistory;
     private final LinkedHashMap<Integer, BufferedImage> frameHistory;
-    private final Map<String, Integer> completedSteps = new HashMap<>();
+    private final LinkedHashMap<Integer, Mark> marks;
 
+    private Phase phase = Phase.NO_SCREEN;
     private int highestFrameId;
-    private int currentLiveFrameId;
-    private ActiveInstruction active;
-    private boolean recordingInProgress;
-    private boolean disconnectedWhileActive;
+    private int currentFrameId;
+    private boolean screenshotRequested;
 
     StepSync() {
         this(DEFAULT_FRAME_HISTORY);
@@ -83,28 +73,63 @@ final class StepSync {
                 return size() > StepSync.this.maxFrameHistory;
             }
         };
+        this.marks = new LinkedHashMap<>(16, 0.75f, false) {
+            @Override
+            protected boolean removeEldestEntry(Map.Entry<Integer, Mark> eldest) {
+                return size() > StepSync.this.maxFrameHistory;
+            }
+        };
     }
 
+    // ---- Screenshot --------------------------------------------------------
+
+    /**
+     * Sisi Pengguna: beri id berikutnya dan daftarkan screenshot dalam satu langkah atomik.
+     *
+     * @return id frame, atau 0 jika gambar null atau Pendamping sedang review
+     */
+    synchronized int publishFrame(BufferedImage image) {
+        if (image == null || phase == Phase.REVIEWING) {
+            return 0;
+        }
+        int id = highestFrameId + 1;
+        store(id, image);
+        screenshotRequested = false;
+        return id;
+    }
+
+    /**
+     * Sisi Pendamping (atau penerima mana pun): daftarkan frame yang diterima.
+     *
+     * @return false jika id tidak naik atau gambar tidak valid
+     */
     synchronized boolean registerFrame(int frameId, BufferedImage image) {
         if (frameId <= 0 || image == null || frameId <= highestFrameId) {
             return false;
         }
-        highestFrameId = frameId;
-        currentLiveFrameId = frameId;
-        frameHistory.put(frameId, copyImage(image));
+        store(frameId, image);
         return true;
     }
 
+    private void store(int frameId, BufferedImage image) {
+        highestFrameId = frameId;
+        currentFrameId = frameId;
+        frameHistory.put(frameId, copyImage(image));
+        if (phase != Phase.REVIEWING) {
+            phase = Phase.ANNOTATING;
+        }
+    }
+
     synchronized void clearLiveFrame() {
-        currentLiveFrameId = 0;
+        currentFrameId = 0;
     }
 
     synchronized boolean isCurrentFrame(int frameId) {
-        return frameId > 0 && frameId == currentLiveFrameId;
+        return frameId > 0 && frameId == currentFrameId;
     }
 
     synchronized int currentLiveFrameId() {
-        return currentLiveFrameId;
+        return currentFrameId;
     }
 
     synchronized int highestFrameId() {
@@ -112,188 +137,96 @@ final class StepSync {
     }
 
     synchronized BufferedImage snapshotFor(int frameId) {
-        if (active != null && active.frameId() == frameId) {
-            return active.snapshot();
-        }
         return frameHistory.get(frameId);
     }
 
-    synchronized ActiveInstruction activeInstruction() {
-        return active;
+    synchronized Phase phase() {
+        return phase;
     }
 
-    synchronized boolean isRecorded(String stepId) {
-        return stepId != null && completedSteps.containsKey(stepId);
+    // ---- Anotasi (Pendamping) ---------------------------------------------
+
+    /** Pointer dan tanda hanya boleh dikirim untuk frame yang sedang tampil dan belum terkunci. */
+    synchronized boolean canAnnotate(int frameId) {
+        return phase == Phase.ANNOTATING && frameId > 0 && frameId == currentFrameId;
     }
 
-    synchronized InstructionStatus acceptInstruction(
-            String stepId,
-            int revision,
-            int frameId,
-            Float x,
-            Float y,
-            String text) {
-        if (stepId == null || stepId.isBlank() || revision < 1 || frameId <= 0
-                || text == null || text.isBlank()) {
-            return InstructionStatus.REJECTED_INVALID;
+    /**
+     * Catat tanda untuk satu screenshot. Tanda baru pada frame yang sama menimpa tanda lama
+     * sehingga draft memuat satu entri per screenshot.
+     */
+    synchronized Annotation annotate(int frameId, float x, float y) {
+        if (!(x >= 0f && x <= 1f) || !(y >= 0f && y <= 1f)) {
+            return rejected(AnnotationStatus.REJECTED_INVALID, frameId);
         }
-        if ((x == null) != (y == null)
-                || (x != null && (!(x >= 0f && x <= 1f) || !(y >= 0f && y <= 1f)))) {
-            return InstructionStatus.REJECTED_INVALID;
+        if (phase != Phase.ANNOTATING) {
+            return rejected(AnnotationStatus.REJECTED_LOCKED, frameId);
         }
-        if (completedSteps.containsKey(stepId)) {
-            return InstructionStatus.REJECTED_ALREADY_DONE;
+        BufferedImage snapshot = frameHistory.get(frameId);
+        if (frameId <= 0 || frameId != currentFrameId || snapshot == null) {
+            return rejected(AnnotationStatus.REJECTED_STALE_FRAME, frameId);
         }
-        boolean wasRevision = false;
-        if (active != null) {
-            if (!active.stepId().equals(stepId)) {
-                return InstructionStatus.REJECTED_ACTIVE_EXISTS;
-            }
-            if (revision == active.revision()) {
-                return InstructionStatus.DUPLICATE_IGNORED;
-            }
-            if (revision < active.revision()) {
-                return InstructionStatus.REJECTED_STALE_REVISION;
-            }
-            if (active.phase() != Phase.NEEDS_REVISION || recordingInProgress) {
-                return InstructionStatus.REJECTED_NOT_NEEDS_REVISION;
-            }
-            wasRevision = true;
-        }
-        BufferedImage snapshot = snapshotFor(frameId);
-        if (snapshot == null) {
-            return InstructionStatus.REJECTED_MISSING_SNAPSHOT;
-        }
-        active = new ActiveInstruction(
-                stepId,
-                revision,
-                frameId,
-                x,
-                y,
-                text.strip(),
-                snapshot,
-                Phase.WAITING_OUTCOME,
-                false);
-        disconnectedWhileActive = false;
-        return wasRevision ? InstructionStatus.REVISED : InstructionStatus.ACCEPTED;
+        marks.put(frameId, new Mark(x, y));
+        return new Annotation(AnnotationStatus.ACCEPTED, frameId, snapshot, x, y);
     }
 
-    synchronized OutcomeStatus markNotYet(String stepId, int revision) {
-        if (stepId == null || active == null || recordingInProgress
-                || !active.stepId().equals(stepId) || active.revision() != revision) {
-            return OutcomeStatus.IGNORED_STALE;
-        }
-        if (active.phase() == Phase.NEEDS_REVISION) {
-            return OutcomeStatus.ALREADY_NEEDS_REVISION;
-        }
-        active = new ActiveInstruction(
-                active.stepId(),
-                active.revision(),
-                active.frameId(),
-                active.x(),
-                active.y(),
-                active.text(),
-                active.snapshot(),
-                Phase.NEEDS_REVISION,
-                false);
-        return OutcomeStatus.MARKED_NEEDS_REVISION;
+    synchronized Mark markFor(int frameId) {
+        return marks.get(frameId);
     }
 
-    OutcomeStatus confirmDone(String stepId, int revision, StepRecorder recorder) {
-        Objects.requireNonNull(recorder, "recorder");
-        ActiveInstruction candidate;
-        synchronized (this) {
-            if (stepId == null || revision < 1) {
-                return OutcomeStatus.IGNORED_STALE;
-            }
-            Integer doneRev = completedSteps.get(stepId);
-            if (doneRev != null) {
-                return doneRev == revision
-                        ? OutcomeStatus.ALREADY_RECORDED_RESEND_DONE
-                        : OutcomeStatus.IGNORED_STALE;
-            }
-            if (active == null
-                    || !active.stepId().equals(stepId)
-                    || active.revision() != revision
-                    || active.phase() != Phase.WAITING_OUTCOME) {
-                return OutcomeStatus.IGNORED_STALE;
-            }
-            if (recordingInProgress) {
-                return OutcomeStatus.RECORD_IN_PROGRESS;
-            }
-            recordingInProgress = true;
-            candidate = active;
-        }
-
-        boolean recorded = false;
-        try {
-            recorded = recorder.record(candidate);
-        } catch (Exception ignored) {
-            recorded = false;
-        }
-
-        synchronized (this) {
-            recordingInProgress = false;
-            if (!recorded) {
-                return OutcomeStatus.RECORD_FAILED;
-            }
-            completedSteps.put(candidate.stepId(), candidate.revision());
-            if (active != null
-                    && active.stepId().equals(candidate.stepId())
-                    && active.revision() == candidate.revision()) {
-                active = null;
-                disconnectedWhileActive = false;
-            }
-            return OutcomeStatus.RECORDED_SEND_DONE;
-        }
+    private static Annotation rejected(AnnotationStatus status, int frameId) {
+        return new Annotation(status, frameId, null, 0f, 0f);
     }
 
-    synchronized ActiveInstruction onPeerDisconnected() {
-        if (active != null) {
-            disconnectedWhileActive = true;
+    // ---- Next Screen dan Review -------------------------------------------
+
+    /**
+     * Sisi Pendamping: minta screenshot berikutnya dan kunci anotasi sampai gambar baru tiba.
+     *
+     * @return false jika belum ada screenshot aktif atau permintaan sudah berjalan
+     */
+    synchronized boolean requestNext() {
+        if (phase != Phase.ANNOTATING || currentFrameId <= 0) {
+            return false;
         }
-        return active;
+        phase = Phase.AWAITING_NEXT;
+        return true;
     }
 
-    synchronized ActiveInstruction onPeerRejoined(boolean peerStateConfirmed) {
-        if (active == null) {
-            disconnectedWhileActive = false;
-            return null;
+    /**
+     * Sisi Pengguna: Pendamping meminta screenshot berikutnya.
+     *
+     * @return true hanya saat permintaan baru (bukan duplikat, bukan saat review)
+     */
+    synchronized boolean onNextScreenRequested() {
+        if (phase == Phase.REVIEWING || screenshotRequested) {
+            return false;
         }
-        if (peerStateConfirmed) {
-            disconnectedWhileActive = false;
-            if (active.uncertainAfterReconnect()) {
-                active = new ActiveInstruction(
-                        active.stepId(),
-                        active.revision(),
-                        active.frameId(),
-                        active.x(),
-                        active.y(),
-                        active.text(),
-                        active.snapshot(),
-                        active.phase(),
-                        false);
-            }
-        } else if (disconnectedWhileActive && !active.uncertainAfterReconnect()) {
-            active = new ActiveInstruction(
-                    active.stepId(),
-                    active.revision(),
-                    active.frameId(),
-                    active.x(),
-                    active.y(),
-                    active.text(),
-                    active.snapshot(),
-                    active.phase(),
-                    true);
-        }
-        return active;
+        screenshotRequested = true;
+        return true;
     }
 
-    synchronized void clearUncertainActive() {
-        if (active != null && active.uncertainAfterReconnect() && !recordingInProgress) {
-            active = null;
-            disconnectedWhileActive = false;
+    synchronized boolean screenshotRequested() {
+        return screenshotRequested;
+    }
+
+    /**
+     * Masuk review (dipakai kedua sisi). Mengunci anotasi dan screenshot baru.
+     *
+     * @return false jika belum ada screenshot atau sudah dalam review
+     */
+    synchronized boolean enterReview() {
+        if (phase == Phase.REVIEWING || highestFrameId <= 0) {
+            return false;
         }
+        phase = Phase.REVIEWING;
+        screenshotRequested = false;
+        return true;
+    }
+
+    /** Pasangan keluar: status permintaan di Pengguna dibersihkan karena Pendamping kehilangan state-nya. */
+    synchronized void onPeerLeft() {
+        screenshotRequested = false;
     }
 
     static BufferedImage copyImage(BufferedImage source) {
