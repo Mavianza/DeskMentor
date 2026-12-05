@@ -25,6 +25,8 @@ final class UiLobby {
         heading.setAlignmentX(Component.LEFT_ALIGNMENT);
         JLabel subtitle = UiTheme.secondaryLabel("Pendampingan komputer dengan penunjuk langsung");
         subtitle.setAlignmentX(Component.LEFT_ALIGNMENT);
+        // Membebaskan lebar maksimum pada BoxLayout agar teks subtitle tidak terpotong pada DPI tinggi.
+        subtitle.setMaximumSize(new Dimension(Integer.MAX_VALUE, subtitle.getPreferredSize().height + 4));
 
         JPanel accent = new JPanel();
         accent.setBackground(UiTheme.SECONDARY);
@@ -117,9 +119,10 @@ final class UiLobby {
         });
         demo.addActionListener(event -> openDemo());
 
+        // Lobi memakai ukuran normal di tengah layar, bukan maximized, agar ringkas saat memilih sesi.
         window.setContentPane(page);
         window.pack();
-        window.setMinimumSize(new Dimension(470, 300));
+        window.setMinimumSize(new Dimension(500, 310));
         window.setLocationRelativeTo(null);
         window.setVisible(true);
     }
@@ -131,11 +134,13 @@ final class UiLobby {
         gbc.gridx = 0;
         gbc.gridy = row;
         gbc.weightx = 0.0;
+        gbc.ipadx = 14;
         gbc.insets = new Insets(5, 0, 5, 14);
         form.add(label, gbc);
 
         gbc.gridx = 1;
         gbc.weightx = 1.0;
+        gbc.ipadx = 0;
         gbc.insets = new Insets(5, 0, 5, 0);
         form.add(input, gbc);
     }
@@ -168,8 +173,10 @@ final class UiLobby {
                     create.setEnabled(true);
                     join.setEnabled(true);
                     feedback.setText("Terhubung ke sesi " + link.code + ".");
-                    UiSession session = new UiSession(link, false);
+                    // Membuka satu-satunya jendela sesi utama (SessionWindow) dalam keadaan maximized.
+                    SessionWindow session = new SessionWindow(link, false);
                     session.setLocationRelativeTo(lobby);
+                    session.setExtendedState(session.getExtendedState() | JFrame.MAXIMIZED_BOTH);
                     session.setVisible(true);
                 });
             } catch (IOException error) {
@@ -178,6 +185,8 @@ final class UiLobby {
                     join.setEnabled(true);
                     if (error instanceof ConnectException || error instanceof UnknownHostException) {
                         feedback.setText("Server belum bisa dijangkau. Cek alamat dan port.");
+                    } else if (error instanceof SocketTimeoutException) {
+                        feedback.setText("Waktu tunggu koneksi ke server habis. Periksa alamat atau jaringan.");
                     } else {
                         feedback.setText(error.getMessage() == null
                                 ? "Gagal terhubung ke server." : error.getMessage());
@@ -216,11 +225,12 @@ final class UiLobby {
     }
 
     private static void showDemoWindows(RelayServer server, ClientLink ownerLink, ClientLink mentorLink) {
-        UiSession owner = new UiSession(ownerLink, true);
-        UiSession mentor = new UiSession(mentorLink, true);
+        // Mode demo satu laptop menampilkan dua SessionWindow berdampingan (tidak dimaksimalkan).
+        SessionWindow owner = new SessionWindow(ownerLink, true);
+        SessionWindow mentor = new SessionWindow(mentorLink, true);
         Rectangle area = GraphicsEnvironment.getLocalGraphicsEnvironment().getMaximumWindowBounds();
-        int width = Math.min(860, Math.max(580, (area.width - 24) / 2));
-        int height = Math.min(660, Math.max(500, area.height - 42));
+        int width = Math.min(860, Math.max(640, (area.width - 24) / 2));
+        int height = Math.min(660, Math.max(520, area.height - 42));
         int x = area.x + Math.max(6, (area.width - 2 * width - 10) / 2);
         int y = area.y + Math.max(6, (area.height - height) / 2);
         owner.setBounds(x, y, width, height);

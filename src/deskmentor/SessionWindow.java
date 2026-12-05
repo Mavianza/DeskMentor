@@ -14,6 +14,7 @@ import javax.swing.JTextArea;
 import javax.swing.JTextField;
 import javax.swing.SwingUtilities;
 import javax.swing.SwingWorker;
+import javax.swing.border.LineBorder;
 import java.awt.AWTException;
 import java.awt.BorderLayout;
 import java.awt.Color;
@@ -37,19 +38,21 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
 
 final class SessionWindow extends JFrame {
+    private static final Color CODE_BADGE_BG = new Color(0xE6EFEA);
+
     private final ClientLink link;
     private final boolean demo;
     private final PicturePanel picture;
-    private final JLabel connection = new JLabel();
-    private final JLabel status = new JLabel(" ");
+    private final JLabel connection = UiTheme.secondaryLabel("");
+    private final JLabel status = UiTheme.secondaryLabel(" ");
     private final JTextArea conversation = new JTextArea(10, 18);
-    private final JTextField draft = new JTextField(11);
-    private final JButton send = new JButton("Kirim");
-    private final JButton share = new JButton();
-    private final JButton toggleAudio = new JButton("Ganti perangkat contoh");
-    private final JButton saveStep = new JButton("Simpan langkah");
-    private final JButton export = new JButton("Ekspor panduan");
-    private final JButton leave = new JButton("Keluar sesi");
+    private final JTextField draft = UiTheme.textField("", 11);
+    private final JButton send = UiTheme.primaryButton("Kirim");
+    private final JButton share = UiTheme.primaryButton("");
+    private final JButton toggleAudio = UiTheme.outlineButton("Ganti perangkat contoh");
+    private final JButton saveStep = UiTheme.secondaryButton("Simpan langkah");
+    private final JButton export = UiTheme.outlineButton("Ekspor panduan");
+    private final JButton leave = UiTheme.outlineButton("Keluar sesi");
     private final List<Guide.Step> steps = new ArrayList<>();
     private final ScheduledExecutorService captures = Executors.newSingleThreadScheduledExecutor(
             task -> DeskMentor.daemon("screen-capture", task));
@@ -72,12 +75,19 @@ final class SessionWindow extends JFrame {
         paired = !link.owner;
         picture = new PicturePanel(link.owner ? null : link::send);
         setDefaultCloseOperation(DISPOSE_ON_CLOSE);
-        setMinimumSize(new Dimension(565, 480));
+        // Ukuran minimum menjaga tombol, area screenshot, dan kolom chat tetap terbaca saat jendela diperkecil.
+        setMinimumSize(new Dimension(640, 520));
         setContentPane(buildContent());
         pack();
+        if (!demo) {
+            // Sesi normal diberi ukuran dasar nyaman untuk mode restore, lalu dibuka maximized agar area layar lega.
+            setSize(Math.max(getWidth(), 980), Math.max(getHeight(), 680));
+            setExtendedState(getExtendedState() | JFrame.MAXIMIZED_BOTH);
+        }
         showPeer();
         updateActions();
 
+        // Menerima paket jaringan di thread baca latar; perubahan UI selalu diteruskan ke Swing EDT.
         link.receive(this::receive, () -> SwingUtilities.invokeLater(() -> finish("Koneksi ke server terputus.")));
         addWindowListener(new WindowAdapter() {
             @Override public void windowClosed(WindowEvent event) {
@@ -88,21 +98,31 @@ final class SessionWindow extends JFrame {
     }
 
     private JPanel buildContent() {
-        JPanel page = new JPanel(new BorderLayout(12, 12));
-        page.setBorder(BorderFactory.createEmptyBorder(15, 15, 12, 15));
-        page.setBackground(new Color(241, 244, 248));
+        JPanel page = new JPanel(new BorderLayout(14, 12));
+        page.setBorder(BorderFactory.createEmptyBorder(16, 18, 14, 18));
+        page.setBackground(UiTheme.BACKGROUND);
+
+        // Header peran, status pasangan, lencana kode sesi, dan tombol keluar.
         JPanel header = new JPanel(new BorderLayout(10, 2));
         header.setOpaque(false);
-        JLabel title = new JLabel(link.owner ? "Pengguna" : "Pendamping");
-        title.setFont(title.getFont().deriveFont(Font.BOLD, 24f));
+        JLabel title = UiTheme.heading(link.owner ? "Pengguna" : "Pendamping");
         header.add(title, BorderLayout.WEST);
         header.add(connection, BorderLayout.SOUTH);
 
-        JPanel sessionActions = new JPanel(new FlowLayout(FlowLayout.TRAILING, 7, 0));
+        JPanel sessionActions = new JPanel(new FlowLayout(FlowLayout.TRAILING, 8, 0));
         sessionActions.setOpaque(false);
         if (!demo) {
-            sessionActions.add(new JLabel("Kode " + link.code));
-            JButton copy = new JButton("Salin kode");
+            JLabel codeBadge = new JLabel("Kode: " + link.code);
+            codeBadge.setFont(UiTheme.font(Font.BOLD, 12.5f));
+            codeBadge.setForeground(UiTheme.PRIMARY);
+            codeBadge.setOpaque(true);
+            codeBadge.setBackground(CODE_BADGE_BG);
+            codeBadge.setBorder(BorderFactory.createCompoundBorder(
+                    new LineBorder(UiTheme.BORDER, 1, true),
+                    BorderFactory.createEmptyBorder(6, 10, 6, 10)));
+            sessionActions.add(codeBadge);
+
+            JButton copy = UiTheme.secondaryButton("Salin kode");
             copy.addActionListener(event -> {
                 Toolkit.getDefaultToolkit().getSystemClipboard().setContents(new StringSelection(link.code), null);
                 setStatus("Kode sesi disalin.");
@@ -120,11 +140,18 @@ final class SessionWindow extends JFrame {
         header.add(sessionActions, BorderLayout.EAST);
         page.add(header, BorderLayout.NORTH);
 
-        JPanel screen = new JPanel(new BorderLayout(0, 7));
+        // Panel tengah berisi kanvas tampilan bersama beserta kontrol berbagi/petunjuk peran.
+        JPanel screen = new JPanel(new BorderLayout(0, 8));
         screen.setOpaque(false);
-        screen.add(new JLabel(link.owner ? "Tampilan yang dibagikan" : "Tampilan pengguna"), BorderLayout.NORTH);
-        screen.add(picture);
-        JPanel pictureActions = new JPanel(new FlowLayout(FlowLayout.LEADING, 5, 1));
+        screen.add(UiTheme.sectionTitle(link.owner ? "Tampilan yang dibagikan" : "Tampilan pengguna"),
+                BorderLayout.NORTH);
+
+        JPanel pictureFrame = new JPanel(new BorderLayout());
+        pictureFrame.setBorder(new LineBorder(UiTheme.BORDER, 1, true));
+        pictureFrame.add(picture, BorderLayout.CENTER);
+        screen.add(pictureFrame, BorderLayout.CENTER);
+
+        JPanel pictureActions = new JPanel(new FlowLayout(FlowLayout.LEADING, 8, 2));
         pictureActions.setOpaque(false);
         if (link.owner) {
             share.addActionListener(event -> toggleSharing());
@@ -134,38 +161,54 @@ final class SessionWindow extends JFrame {
                 pictureActions.add(toggleAudio);
             }
         } else {
-            pictureActions.add(new JLabel("Gerakkan penunjuk. Klik pada gambar untuk menaruh lingkaran."));
+            JLabel hint = UiTheme.secondaryLabel(
+                    "Gerakkan penunjuk. Klik pada gambar untuk menaruh lingkaran.");
+            hint.setBorder(BorderFactory.createEmptyBorder(4, 2, 4, 12));
+            pictureActions.setLayout(new BorderLayout());
+            pictureActions.add(hint, BorderLayout.CENTER);
         }
         screen.add(pictureActions, BorderLayout.SOUTH);
-        page.add(screen);
+        page.add(screen, BorderLayout.CENTER);
 
-        JPanel chat = new JPanel(new BorderLayout(5, 7));
-        chat.setOpaque(false);
-        chat.setPreferredSize(new Dimension(194, 235));
-        JLabel chatTitle = new JLabel("Chat sesi");
-        chat.add(chatTitle, BorderLayout.NORTH);
+        // Panel samping chat dalam kartu putih terpisah agar percakapan mudah dibaca di samping layar.
+        JPanel chat = new JPanel(new BorderLayout(6, 8));
+        chat.setBackground(UiTheme.SURFACE);
+        chat.setBorder(BorderFactory.createCompoundBorder(
+                new LineBorder(UiTheme.BORDER, 1, true),
+                BorderFactory.createEmptyBorder(10, 10, 10, 10)));
+        chat.setPreferredSize(new Dimension(260, 240));
+        chat.add(UiTheme.sectionTitle("Chat sesi"), BorderLayout.NORTH);
+
         conversation.setEditable(false);
-        conversation.setFont(draft.getFont().deriveFont(13f));
+        conversation.setFont(UiTheme.font(Font.PLAIN, 12.5f));
+        conversation.setForeground(UiTheme.TEXT_PRIMARY);
+        conversation.setBackground(UiTheme.BACKGROUND);
         conversation.setLineWrap(true);
         conversation.setWrapStyleWord(true);
-        conversation.setBorder(BorderFactory.createEmptyBorder(6, 7, 6, 7));
+        conversation.setBorder(BorderFactory.createEmptyBorder(8, 8, 8, 8));
         conversation.getAccessibleContext().setAccessibleName("Riwayat chat sesi");
-        chat.add(new JScrollPane(conversation));
-        JPanel compose = new JPanel(new BorderLayout(4, 0));
+
+        JScrollPane scroll = new JScrollPane(conversation);
+        scroll.setHorizontalScrollBarPolicy(JScrollPane.HORIZONTAL_SCROLLBAR_NEVER);
+        scroll.setBorder(new LineBorder(UiTheme.BORDER, 1, true));
+        chat.add(scroll, BorderLayout.CENTER);
+
+        JPanel compose = new JPanel(new BorderLayout(6, 0));
         compose.setOpaque(false);
         draft.getAccessibleContext().setAccessibleName("Pesan untuk pasangan sesi");
-        compose.add(draft);
+        compose.add(draft, BorderLayout.CENTER);
         compose.add(send, BorderLayout.EAST);
         send.addActionListener(event -> sendChat());
         draft.addActionListener(event -> sendChat());
         chat.add(compose, BorderLayout.SOUTH);
         page.add(chat, BorderLayout.EAST);
 
-        JPanel footer = new JPanel(new BorderLayout(6, 4));
+        // Footer menampilkan pesan status sesi dan aksi panduan.
+        JPanel footer = new JPanel(new BorderLayout(6, 6));
         footer.setOpaque(false);
         footer.add(status, BorderLayout.NORTH);
         if (link.owner) {
-            JPanel guideActions = new JPanel(new FlowLayout(FlowLayout.LEADING, 6, 0));
+            JPanel guideActions = new JPanel(new FlowLayout(FlowLayout.LEADING, 8, 0));
             guideActions.setOpaque(false);
             saveStep.addActionListener(event -> saveStep());
             export.addActionListener(event -> exportGuide());
@@ -192,7 +235,7 @@ final class SessionWindow extends JFrame {
             return;
         }
         try {
-            Supplier<BufferedImage> source = UiAreaChooser.choose(this);
+            Supplier<BufferedImage> source = Capture.chooseArea(this);
             if (source != null && connected) {
                 startCapture(source);
             }
