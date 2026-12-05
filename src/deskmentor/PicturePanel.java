@@ -1,14 +1,26 @@
 package deskmentor;
 
-import deskmentor.Wire.*;
+import deskmentor.Wire.Kind;
+import deskmentor.Wire.Packet;
 
-import java.awt.*;
-import java.awt.event.*;
+import javax.swing.JPanel;
+import javax.swing.SwingUtilities;
+import java.awt.BasicStroke;
+import java.awt.Color;
+import java.awt.Cursor;
+import java.awt.Dimension;
+import java.awt.FontMetrics;
+import java.awt.Graphics;
+import java.awt.Graphics2D;
+import java.awt.Rectangle;
+import java.awt.RenderingHints;
+import java.awt.event.MouseAdapter;
+import java.awt.event.MouseEvent;
 import java.awt.image.BufferedImage;
 import java.util.function.Consumer;
-import javax.swing.*;
 
 final class PicturePanel extends JPanel {
+    // Ambang gerak minimal agar pergerakan mouse sangat kecil tidak membanjiri stream jaringan.
     private static final float POINTER_EPSILON = 0.002f;
     private BufferedImage image;
     private int frame;

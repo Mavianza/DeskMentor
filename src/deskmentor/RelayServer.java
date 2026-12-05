@@ -1,12 +1,23 @@
 package deskmentor;
 
-import deskmentor.Wire.*;
+import deskmentor.Wire.Channel;
+import deskmentor.Wire.Kind;
+import deskmentor.Wire.Packet;
 
 import java.io.IOException;
-import java.net.*;
-import java.security.*;
-import java.util.*;
-import java.util.concurrent.*;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.security.NoSuchAlgorithmException;
+import java.security.SecureRandom;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.SynchronousQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 
 final class RelayServer implements AutoCloseable {
     private static final String ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
