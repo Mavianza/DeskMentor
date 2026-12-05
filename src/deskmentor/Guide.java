@@ -46,7 +46,7 @@ final class Guide {
                 BufferedImage image = Capture.forWire(step.image());
                 Graphics2D graphics = image.createGraphics();
                 graphics.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-                UiPicturePanel.paintRing(graphics, Math.round(step.x() * (image.getWidth() - 1)),
+                PicturePanel.paintRing(graphics, Math.round(step.x() * (image.getWidth() - 1)),
                         Math.round(step.y() * (image.getHeight() - 1)), 18);
                 graphics.dispose();
                 String data = Base64.getEncoder().encodeToString(Capture.jpeg(image));

@@ -1,15 +1,28 @@
 package deskmentor;
 
-import java.awt.*;
+import javax.imageio.ImageIO;
+import javax.imageio.ImageReader;
+import javax.imageio.stream.MemoryCacheImageInputStream;
+import javax.swing.JFrame;
+import java.awt.AWTException;
+import java.awt.Color;
+import java.awt.Font;
+import java.awt.Graphics2D;
+import java.awt.RenderingHints;
 import java.awt.image.BufferedImage;
-import java.io.*;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.util.Iterator;
-import javax.imageio.*;
-import javax.imageio.stream.*;
+import java.util.function.Supplier;
 
 final class Capture {
     private static final int IMAGE_EDGE = 1_200;
-    private static final float JPEG_QUALITY = 0.70f;
+
+    // Mendelegasikan dialog pemilihan area ke UiAreaChooser agar tampilan konsisten dengan tema GUI.
+    static Supplier<BufferedImage> chooseArea(JFrame parent) throws AWTException {
+        return UiAreaChooser.choose(parent);
+    }
 
     static BufferedImage resize(BufferedImage image, int maxEdge) {
         double scale = Math.min(1.0, (double) maxEdge / Math.max(image.getWidth(), image.getHeight()));
@@ -28,20 +41,9 @@ final class Capture {
     }
 
     static byte[] jpeg(BufferedImage image) throws IOException {
-        ByteArrayOutputStream output = new ByteArrayOutputStream(64 * 1024);
-        Iterator<ImageWriter> writers = ImageIO.getImageWritersByFormatName("jpg");
-        if (!writers.hasNext()) {
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        if (!ImageIO.write(image, "jpg", output)) {
             throw new IOException("Penyandi JPEG tidak tersedia.");
-        }
-        ImageWriter writer = writers.next();
-        try (ImageOutputStream ios = ImageIO.createImageOutputStream(output)) {
-            writer.setOutput(ios);
-            ImageWriteParam param = writer.getDefaultWriteParam();
-            param.setCompressionMode(ImageWriteParam.MODE_EXPLICIT);
-            param.setCompressionQuality(JPEG_QUALITY);
-            writer.write(null, new IIOImage(image, null, null), param);
-        } finally {
-            writer.dispose();
         }
         return output.toByteArray();
     }
