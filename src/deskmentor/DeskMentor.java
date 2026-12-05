@@ -21,8 +21,13 @@ import java.awt.Rectangle;
 import java.awt.event.WindowAdapter;
 import java.awt.event.WindowEvent;
 import java.io.IOException;
+import java.net.Inet4Address;
 import java.net.InetAddress;
-import java.util.Locale;
+import java.net.NetworkInterface;
+import java.net.SocketException;
+import java.util.ArrayList;
+import java.util.Enumeration;
+import java.util.List;
 
 public final class DeskMentor {
     static final String LOOPBACK = "127.0.0.1";
@@ -41,26 +46,76 @@ public final class DeskMentor {
                 // Swing's default look and feel can still render the demo.
             }
             if (args.length > 0 && args[0].equals("--demo")) {
-                openDemo();
+                UiLobby.openDemo();
             } else {
-                openLobby();
+                UiLobby.open();
             }
         });
     }
 
     private static void runServer(String[] args) {
-        String bind = args.length >= 2 ? args[1] : LOOPBACK;
+        String bind = args.length >= 2 ? args[1].strip() : LOOPBACK;
+        if (bind.isEmpty()) {
+            System.err.println("Server gagal dijalankan. Alamat bind server tidak boleh kosong.");
+            System.exit(1);
+            return;
+        }
         try {
             int port = args.length >= 3 ? parsePort(args[2]) : PORT;
-            try (RelayServer server = new RelayServer(InetAddress.getByName(bind), port)) {
-                System.out.println("Server DeskMentor mendengarkan di " + bind + ":" + server.port());
-                System.out.println("Tekan Ctrl+C untuk menghentikan server.");
-                server.serve();
+            InetAddress address = InetAddress.getByName(bind);
+            try (RelayServer server = new RelayServer(address, port, System.out::println)) {
+                // Shutdown hook memastikan ServerSocket dan seluruh koneksi klien ditutup rapi saat Ctrl+C (Modul 5).
+                Thread shutdownHook = new Thread(() -> {
+                    System.out.println("Menghentikan server DeskMentor...");
+                    server.close();
+                }, "server-shutdown");
+                Runtime.getRuntime().addShutdownHook(shutdownHook);
+                try {
+                    System.out.println("Server DeskMentor mendengarkan di " + bind + ":" + server.port());
+                    if (address.isAnyLocalAddress()) {
+                        List<String> lanAddresses = localIpv4Addresses();
+                        if (!lanAddresses.isEmpty()) {
+                            System.out.println("Alamat IPv4 LAN untuk perangkat lain: "
+                                    + String.join(", ", lanAddresses) + " (port " + server.port() + ")");
+                        }
+                    }
+                    System.out.println("Tekan Ctrl+C untuk menghentikan server.");
+                    server.serve();
+                } finally {
+                    try {
+                        Runtime.getRuntime().removeShutdownHook(shutdownHook);
+                    } catch (IllegalStateException shuttingDown) {
+                        // JVM sedang dalam proses shutdown; hook memang sedang berjalan.
+                    }
+                }
             }
         } catch (IllegalArgumentException | IOException error) {
-            System.err.println("Server gagal dijalankan. " + error.getMessage());
+            System.err.println("Server gagal dijalankan. " + ClientLink.describeError(error));
             System.exit(1);
         }
+    }
+
+    private static List<String> localIpv4Addresses() {
+        List<String> addresses = new ArrayList<>();
+        try {
+            Enumeration<NetworkInterface> interfaces = NetworkInterface.getNetworkInterfaces();
+            while (interfaces != null && interfaces.hasMoreElements()) {
+                NetworkInterface net = interfaces.nextElement();
+                if (!net.isUp() || net.isLoopback() || net.isVirtual()) {
+                    continue;
+                }
+                Enumeration<InetAddress> inetAddresses = net.getInetAddresses();
+                while (inetAddresses.hasMoreElements()) {
+                    InetAddress addr = inetAddresses.nextElement();
+                    if (addr instanceof Inet4Address && !addr.isLoopbackAddress() && !addr.isLinkLocalAddress()) {
+                        addresses.add(addr.getHostAddress());
+                    }
+                }
+            }
+        } catch (SocketException ignored) {
+            // Daftar alamat LAN bersifat informasi tambahan; kegagalan membacanya tidak menghentikan server.
+        }
+        return addresses;
     }
 
     private static void openLobby() {
@@ -107,8 +162,8 @@ public final class DeskMentor {
 
         create.addActionListener(event -> join(window, host, port, "", feedback, create, join));
         join.addActionListener(event -> {
-            String value = code.getText().strip().toUpperCase(Locale.ROOT);
-            if (value.matches("[A-Z0-9]{6}")) {
+            String value = RelayServer.normalizeCode(code.getText());
+            if (RelayServer.isValidSessionCode(value)) {
                 join(window, host, port, value, feedback, create, join);
             } else {
                 feedback.setText("Masukkan enam karakter kode sesi.");
@@ -161,16 +216,11 @@ public final class DeskMentor {
                     session.setLocationRelativeTo(lobby);
                     session.setVisible(true);
                 });
-            } catch (IOException error) {
+            } catch (IOException | IllegalArgumentException error) {
                 SwingUtilities.invokeLater(() -> {
                     create.setEnabled(true);
                     join.setEnabled(true);
-                    if (error instanceof java.net.ConnectException || error instanceof java.net.UnknownHostException) {
-                        feedback.setText("Server belum bisa dijangkau. Cek alamat dan port.");
-                    } else {
-                        feedback.setText(error.getMessage() == null
-                                ? "Gagal terhubung ke server." : error.getMessage());
-                    }
+                    feedback.setText(ClientLink.describeError(error));
                 });
             }
         }).start();
@@ -230,16 +280,22 @@ public final class DeskMentor {
     }
 
     private static void showDemoError(IOException error) {
-        JOptionPane.showMessageDialog(null, "Demo gagal dimulai. " + error.getMessage(),
+        JOptionPane.showMessageDialog(null, "Demo gagal dimulai. " + ClientLink.describeError(error),
                 "DeskMentor", JOptionPane.ERROR_MESSAGE);
     }
 
-    private static int parsePort(String text) {
-        int port = Integer.parseInt(text);
-        if (port < 1 || port > 65_535) {
-            throw new IllegalArgumentException("Port di luar rentang.");
+    static int parsePort(String text) {
+        String invalidMessage = "Port harus berupa angka dari 1 sampai 65535.";
+        if (text == null || text.strip().isEmpty()) {
+            throw new IllegalArgumentException(invalidMessage);
         }
-        return port;
+        try {
+            int port = Integer.parseInt(text.strip());
+            if (port >= 1 && port <= 65_535) {
+                return port;
+            }
+        } catch (NumberFormatException ignored) { }
+        throw new IllegalArgumentException(invalidMessage);
     }
 
     static Thread daemon(String name, Runnable body) {

@@ -4,8 +4,10 @@ import deskmentor.Wire.Kind;
 import deskmentor.Wire.Packet;
 
 import javax.swing.BorderFactory;
+import javax.swing.ImageIcon;
 import javax.swing.JButton;
 import javax.swing.JFrame;
+import javax.swing.JFileChooser;
 import javax.swing.JLabel;
 import javax.swing.JOptionPane;
 import javax.swing.JPanel;
@@ -14,10 +16,12 @@ import javax.swing.JTextArea;
 import javax.swing.JTextField;
 import javax.swing.SwingUtilities;
 import javax.swing.SwingWorker;
+import javax.swing.Timer;
 import java.awt.AWTException;
 import java.awt.BorderLayout;
 import java.awt.Color;
 import java.awt.Dimension;
+import java.awt.Desktop;
 import java.awt.FlowLayout;
 import java.awt.Font;
 import java.awt.Toolkit;
@@ -27,59 +31,102 @@ import java.awt.event.WindowEvent;
 import java.awt.image.BufferedImage;
 import java.io.IOException;
 import java.nio.file.Path;
-import java.util.ArrayList;
-import java.util.Arrays;
+import java.nio.file.Files;
 import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.concurrent.ScheduledExecutorService;
-import java.util.concurrent.ScheduledFuture;
-import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
 
 final class SessionWindow extends JFrame {
     private final ClientLink link;
     private final boolean demo;
     private final PicturePanel picture;
-    private final JLabel connection = new JLabel();
-    private final JLabel status = new JLabel(" ");
+    private final JLabel connection = UiTheme.secondaryLabel("");
+    private final JLabel status = UiTheme.secondaryLabel(" ");
     private final JTextArea conversation = new JTextArea(10, 18);
-    private final JTextField draft = new JTextField(11);
-    private final JButton send = new JButton("Kirim");
-    private final JButton share = new JButton();
-    private final JButton toggleAudio = new JButton("Ganti perangkat contoh");
-    private final JButton saveStep = new JButton("Simpan langkah");
-    private final JButton export = new JButton("Ekspor panduan");
-    private final JButton leave = new JButton("Keluar sesi");
-    private final List<Guide.Step> steps = new ArrayList<>();
-    private final ScheduledExecutorService captures = Executors.newSingleThreadScheduledExecutor(
+    private final JTextField draft = UiTheme.textField("", 11);
+    private final JButton send = UiTheme.primaryButton("Kirim");
+    private final JButton shot = UiTheme.primaryButton("Ambil screenshot");
+    private final JButton chooseArea = UiTheme.outlineButton("Pilih area");
+    private final JButton next = UiTheme.primaryButton("Next Screen");
+    private final JButton review = UiTheme.secondaryButton("Review tutorial");
+    private final JButton toggleAudio = UiTheme.outlineButton("Ganti perangkat contoh");
+    private final JButton export = UiTheme.outlineButton("Ekspor panduan");
+    private final JButton openGuide = UiTheme.outlineButton("Buka panduan");
+
+    private final JButton sendGuide = UiTheme.primaryButton("Kirim tutorial final");
+    private final JButton saveReceived = UiTheme.primaryButton("Simpan tutorial");
+    private final JLabel workflowStatus = new JLabel(" ");
+    private final JButton leave = UiTheme.outlineButton("Keluar sesi");
+    private final Guide guide = new Guide();
+    private Path exportedFile;
+    private boolean exporting;
+    private boolean reviewed;
+    private byte[] receivedHtml;
+    private boolean receivedSaved = true;
+    private String pendingTutorial;
+    private boolean reconnectRequired;
+    private final Timer receiptTimeout = new Timer(30_000, event -> {
+        if (pendingTutorial != null) {
+            pendingTutorial = null;
+            reconnectRequired = true;
+            workflowStatus.setText("Penerimaan belum terkonfirmasi. Sambungkan ulang sebelum mencoba lagi.");
+            updateActions();
+        }
+    });
+    private final ExecutorService captures = Executors.newSingleThreadExecutor(
             task -> DeskMentor.daemon("screen-capture", task));
 
     private volatile boolean headset;
-    private ScheduledFuture<?> capture;
+    private Supplier<BufferedImage> captureSource;
     private int captureGeneration;
-    private int nextFrame;
+    private boolean capturing;
     private int displayedFrame;
     private BufferedImage displayedImage;
-    private Guide.Step lastMark;
-    private String latestInstruction = "";
     private boolean connected = true;
     private boolean paired;
+    private final StepSync stepSync = new StepSync();
+    private StepSync.DraftListener draftListener;
+    private Runnable reviewHandler;
 
     SessionWindow(ClientLink link, boolean demo) {
         super("DeskMentor | " + (link.owner ? "Pengguna" : "Pendamping"));
         this.link = link;
         this.demo = demo;
         paired = !link.owner;
-        picture = new PicturePanel(link.owner ? null : link::send);
-        setDefaultCloseOperation(DISPOSE_ON_CLOSE);
+        picture = new PicturePanel(link.owner ? null : this::annotateLocally);
+        setDefaultCloseOperation(DO_NOTHING_ON_CLOSE);
+        setDraftListener((id, image, x, y) -> {
+            guide.recordMarked(id, new Guide.Step(image, x, y, ""));
+            reviewed = false;
+            export.setText("Ekspor panduan (" + guide.snapshot().size() + ")");
+            updateActions();
+        });
+        setReviewHandler(this::reviewGuide);
         setMinimumSize(new Dimension(565, 480));
         setContentPane(buildContent());
         pack();
+        if (!demo) setExtendedState(JFrame.MAXIMIZED_BOTH);
+        receiptTimeout.setRepeats(false);
         showPeer();
         updateActions();
 
-        link.receive(this::receive, () -> SwingUtilities.invokeLater(() -> finish("Koneksi ke server terputus.")));
+        link.receive(this::receive, () -> SwingUtilities.invokeLater(() -> {
+            if (connected) {
+                finish("Koneksi ke server terputus.");
+                if (!link.owner && guide.hasUnexported() && !exporting) {
+                    int choice = JOptionPane.showConfirmDialog(this,
+                            "Koneksi terputus. Ekspor langkah yang belum diekspor sekarang?",
+                            "Ekspor panduan", JOptionPane.YES_NO_OPTION);
+                    if (choice == JOptionPane.YES_OPTION) exportGuide(null);
+                }
+            }
+        }));
         addWindowListener(new WindowAdapter() {
+            @Override public void windowClosing(WindowEvent event) {
+                requestExit(true);
+            }
             @Override public void windowClosed(WindowEvent event) {
                 finish("Sesi ditutup.");
                 captures.shutdownNow();
@@ -90,10 +137,10 @@ final class SessionWindow extends JFrame {
     private JPanel buildContent() {
         JPanel page = new JPanel(new BorderLayout(12, 12));
         page.setBorder(BorderFactory.createEmptyBorder(15, 15, 12, 15));
-        page.setBackground(new Color(241, 244, 248));
+        page.setBackground(UiTheme.BACKGROUND);
         JPanel header = new JPanel(new BorderLayout(10, 2));
         header.setOpaque(false);
-        JLabel title = new JLabel(link.owner ? "Pengguna" : "Pendamping");
+        JLabel title = UiTheme.heading(link.owner ? "Pengguna" : "Pendamping");
         title.setFont(title.getFont().deriveFont(Font.BOLD, 24f));
         header.add(title, BorderLayout.WEST);
         header.add(connection, BorderLayout.SOUTH);
@@ -109,13 +156,7 @@ final class SessionWindow extends JFrame {
             });
             sessionActions.add(copy);
         }
-        leave.addActionListener(event -> {
-            if (connected) {
-                finish("Sesi ditinggalkan.");
-            } else {
-                dispose();
-            }
-        });
+        leave.addActionListener(event -> requestExit(!connected));
         sessionActions.add(leave);
         header.add(sessionActions, BorderLayout.EAST);
         page.add(header, BorderLayout.NORTH);
@@ -127,16 +168,31 @@ final class SessionWindow extends JFrame {
         JPanel pictureActions = new JPanel(new FlowLayout(FlowLayout.LEADING, 5, 1));
         pictureActions.setOpaque(false);
         if (link.owner) {
-            share.addActionListener(event -> toggleSharing());
-            pictureActions.add(share);
+            shot.addActionListener(event -> takeScreenshot());
+            pictureActions.add(shot);
             if (demo) {
                 toggleAudio.addActionListener(event -> headset = !headset);
                 pictureActions.add(toggleAudio);
+            } else {
+                chooseArea.addActionListener(event -> changeArea());
+                pictureActions.add(chooseArea);
             }
         } else {
-            pictureActions.add(new JLabel("Gerakkan penunjuk. Klik pada gambar untuk menaruh lingkaran."));
+            next.addActionListener(event -> requestNextScreen());
+            review.addActionListener(event -> requestReview());
+            pictureActions.add(next);
+            pictureActions.add(review);
         }
-        screen.add(pictureActions, BorderLayout.SOUTH);
+        if (!link.owner) {
+            JLabel hint = new JLabel("Gerakkan penunjuk. Klik pada gambar untuk menaruh lingkaran.");
+            JPanel south = new JPanel(new BorderLayout());
+            south.setOpaque(false);
+            south.add(hint, BorderLayout.NORTH);
+            south.add(pictureActions, BorderLayout.SOUTH);
+            screen.add(south, BorderLayout.SOUTH);
+        } else {
+            screen.add(pictureActions, BorderLayout.SOUTH);
+        }
         page.add(screen);
 
         JPanel chat = new JPanel(new BorderLayout(5, 7));
@@ -163,107 +219,210 @@ final class SessionWindow extends JFrame {
 
         JPanel footer = new JPanel(new BorderLayout(6, 4));
         footer.setOpaque(false);
-        footer.add(status, BorderLayout.NORTH);
-        if (link.owner) {
-            JPanel guideActions = new JPanel(new FlowLayout(FlowLayout.LEADING, 6, 0));
-            guideActions.setOpaque(false);
-            saveStep.addActionListener(event -> saveStep());
-            export.addActionListener(event -> exportGuide());
-            guideActions.add(saveStep);
+        JPanel messages = new JPanel(new java.awt.GridLayout(0, 1));
+        messages.setOpaque(false);
+        messages.add(status);
+        messages.add(workflowStatus);
+        footer.add(messages, BorderLayout.NORTH);
+        JPanel guideActions = new JPanel(new FlowLayout(FlowLayout.LEADING, 6, 0));
+        guideActions.setOpaque(false);
+        openGuide.setEnabled(false);
+        openGuide.addActionListener(event -> openExportedGuide());
+        if (!link.owner) {
+            export.addActionListener(event -> exportGuide(null));
+
+            sendGuide.addActionListener(event -> sendTutorial());
             guideActions.add(export);
-            footer.add(guideActions, BorderLayout.SOUTH);
+
+            guideActions.add(sendGuide);
+            guideActions.add(openGuide);
+        } else {
+            saveReceived.addActionListener(event -> saveTutorial());
+            guideActions.add(saveReceived);
+            guideActions.add(openGuide);
         }
+        footer.add(guideActions, BorderLayout.SOUTH);
         page.add(footer, BorderLayout.SOUTH);
         return page;
     }
 
+    /** Mode demo: siapkan contoh tampilan dan kirim screenshot pertama. */
     void startExample() {
-        startCapture(() -> Capture.audioExample(headset));
+        captureSource = () -> Capture.audioExample(headset);
+        takeScreenshot();
     }
 
-    private void toggleSharing() {
-        if (capture != null) {
-            stopCapture(true);
-            setStatus("Berbagi layar dihentikan.");
-            return;
-        }
+    /** Titik sambung draft tutorial (bagian 4). Dipanggil di event thread, sekali per tanda yang diterima. */
+    void setDraftListener(StepSync.DraftListener listener) {
+        this.draftListener = listener;
+    }
+
+    /** Titik sambung layar review (bagian 4). Dipanggil di event thread setelah REVIEW terkirim. */
+    void setReviewHandler(Runnable handler) {
+        this.reviewHandler = handler;
+    }
+
+    // ---- Pengguna: screenshot manual --------------------------------------
+
+    private boolean chooseCaptureArea() {
         if (demo) {
-            startExample();
-            return;
+            captureSource = () -> Capture.audioExample(headset);
+            return true;
         }
         try {
             Supplier<BufferedImage> source = Capture.chooseArea(this);
-            if (source != null && connected) {
-                startCapture(source);
+            if (source == null || !connected) {
+                return false;
             }
+            captureSource = source;
+            return true;
         } catch (AWTException | RuntimeException error) {
             setStatus("Area layar tidak bisa diambil.");
+            return false;
         }
     }
 
-    private void startCapture(Supplier<BufferedImage> source) {
-        int generation = ++captureGeneration;
-        capture = captures.scheduleWithFixedDelay(new Runnable() {
-            private byte[] previous;
+    private void changeArea() {
+        if (connected && !capturing && chooseCaptureArea()) {
+            setStatus("Area diganti. Tekan Ambil screenshot.");
+        }
+    }
 
-            @Override public void run() {
-                try {
-                    BufferedImage image = Capture.forWire(source.get());
-                    byte[] bytes = Capture.jpeg(image);
-                    if (!Arrays.equals(previous, bytes)) {
-                        previous = bytes;
-                        SwingUtilities.invokeLater(() -> publish(generation, image, bytes));
-                    }
-                } catch (IOException | RuntimeException error) {
-                    SwingUtilities.invokeLater(() -> {
-                        if (generation == captureGeneration) {
-                            stopCapture(true);
-                            setStatus("Tangkapan layar tidak bisa diperbarui.");
-                        }
-                    });
-                }
+    private void takeScreenshot() {
+        if (!link.owner || !connected || capturing) {
+            return;
+        }
+        if (stepSync.phase() == StepSync.Phase.REVIEWING) {
+            setStatus("Pendamping sedang meninjau tutorial.");
+            return;
+        }
+        boolean areaJustChosen = captureSource == null;
+        if (areaJustChosen && !chooseCaptureArea()) return;
+        Supplier<BufferedImage> source = captureSource;
+        int generation = captureGeneration;
+        capturing = true;
+        setStatus("Mengambil screenshot...");
+        updateActions();
+        captures.execute(() -> {
+            try {
+                // Biarkan animasi penutupan dialog area selesai sebelum Robot menangkap desktop.
+                if (areaJustChosen) Thread.sleep(400);
+                BufferedImage image = Capture.forWire(source.get());
+                byte[] bytes = Capture.jpeg(image);
+                SwingUtilities.invokeLater(() -> screenshotReady(generation, image, bytes));
+            } catch (InterruptedException error) {
+                Thread.currentThread().interrupt();
+                SwingUtilities.invokeLater(() -> screenshotFailed(generation));
+            } catch (IOException | RuntimeException error) {
+                SwingUtilities.invokeLater(() -> screenshotFailed(generation));
             }
-        }, 250, 900, TimeUnit.MILLISECONDS);
-        setStatus(demo ? "Contoh suara dibagikan. Coba ganti perangkat keluaran."
-                : "Area layar dibagikan dan diperbarui otomatis.");
+        });
+    }
+
+    private void screenshotFailed(int generation) {
+        capturing = false;
+        if (connected && generation == captureGeneration) {
+            setStatus("Screenshot tidak bisa diambil.");
+        }
         updateActions();
     }
 
-    private void publish(int generation, BufferedImage image, byte[] bytes) {
+    private void screenshotReady(int generation, BufferedImage image, byte[] bytes) {
+        capturing = false;
         if (!connected || generation != captureGeneration) {
+            updateActions();
             return;
         }
         if (bytes.length > Wire.MAX_IMAGE_BYTES) {
-            stopCapture(true);
-            setStatus("Tangkapan terlalu besar. Pilih area yang lebih kecil.");
-            return;
-        }
-        int id = ++nextFrame;
-        showFrame(id, image);
-        link.send(Packet.frame(id, bytes));
-    }
-
-    private void stopCapture(boolean informPeer) {
-        captureGeneration++;
-        if (capture != null) {
-            capture.cancel(false);
-            capture = null;
-        }
-        showFrame(0, null);
-        if (informPeer) {
-            link.send(Packet.signal(Kind.STOP));
+            setStatus("Screenshot terlalu besar. Pilih area yang lebih kecil.");
+        } else if (!demo && !confirmSend(image)) {
+            setStatus("Pengiriman screenshot dibatalkan.");
+        } else if (connected) {
+            int id = stepSync.publishFrame(image);
+            if (id == 0) {
+                setStatus("Pendamping sedang meninjau tutorial. Screenshot tidak dikirim.");
+            } else {
+                picture.setOverlay("");
+                displayRegistered(id);
+                link.send(Packet.frame(id, bytes));
+                setStatus("Screenshot terkirim. Menunggu tanda dari Pendamping.");
+            }
         }
         updateActions();
     }
+
+    private boolean confirmSend(BufferedImage image) {
+        Object[] options = {"Kirim", "Batal"};
+        int answer = JOptionPane.showOptionDialog(this,
+                new JLabel(new ImageIcon(Capture.resize(image, 480))),
+                "Kirim screenshot ini ke Pendamping?", JOptionPane.DEFAULT_OPTION,
+                JOptionPane.PLAIN_MESSAGE, null, options, options[0]);
+        return answer == 0;
+    }
+
+    // ---- Pendamping: anotasi, Next Screen, review -------------------------
+
+    /** Dipanggil PicturePanel untuk pointer/tanda lokal. true berarti diterima dan sudah dikirim. */
+    private boolean annotateLocally(Packet packet) {
+        if (!connected || !paired) {
+            return false;
+        }
+        if (packet.kind() != Kind.MARK) {
+            if (!stepSync.canAnnotate(packet.frame())) {
+                return false;
+            }
+            link.send(packet);
+            return true;
+        }
+        StepSync.Annotation result = stepSync.annotate(packet.frame(), packet.x(), packet.y());
+        if (!result.accepted()) {
+            return false;
+        }
+        link.send(packet);
+        StepSync.DraftListener listener = draftListener;
+        if (listener != null) {
+            listener.onScreenAnnotated(result.frameId(), result.snapshot(), result.x(), result.y());
+        }
+        setStatus("Tanda masuk draft tutorial. Tekan Next Screen untuk screenshot berikutnya.");
+        updateActions();
+        return true;
+    }
+
+    private void requestNextScreen() {
+        if (link.owner || !connected || !stepSync.requestNext()) {
+            return;
+        }
+        link.send(Packet.signal(Kind.NEXT_SCREEN));
+        picture.setOverlay("Menunggu screenshot berikutnya...");
+        setStatus("Permintaan dikirim. Menunggu Pengguna mengirim screenshot berikutnya.");
+        updateActions();
+    }
+
+    void requestReview() {
+        if (link.owner || !connected || !stepSync.enterReview()) {
+            return;
+        }
+        link.send(Packet.signal(Kind.REVIEW));
+        picture.setOverlay("Meninjau tutorial");
+        setStatus("Meninjau tutorial.");
+        updateActions();
+        Runnable handler = reviewHandler;
+        if (handler != null) {
+            handler.run();
+        }
+    }
+
+    // ---- Paket masuk -------------------------------------------------------
 
     private void receive(Packet packet) {
         if (packet.kind() == Kind.FRAME) {
             try {
                 BufferedImage image = Capture.decode(packet.image());
                 SwingUtilities.invokeLater(() -> {
-                    if (connected) {
-                        showFrame(packet.frame(), image);
-                        setStatus("Tampilan diperbarui. Tunjuk bagian yang dimaksud.");
+                    if (connected && showFrame(packet.frame(), image)) {
+                        picture.setOverlay(stepSync.phase() == StepSync.Phase.REVIEWING ? "Meninjau tutorial" : "");
+                        setStatus("Screenshot baru diterima. Tunjuk atau tandai bagian yang dimaksud.");
+                        updateActions();
                     }
                 });
             } catch (IOException error) {
@@ -281,36 +440,107 @@ final class SessionWindow extends JFrame {
         switch (packet.kind()) {
             case PEER_JOINED, PEER_LEFT -> {
                 paired = packet.kind() == Kind.PEER_JOINED;
+                if (packet.kind() == Kind.PEER_LEFT) {
+                    if (pendingTutorial != null) {
+                        pendingTutorial = null;
+                        receiptTimeout.stop();
+                        workflowStatus.setText("Transfer belum terkonfirmasi; draf tetap tersedia.");
+                    }
+                    reconnectRequired = false;
+                    stepSync.onPeerLeft();
+                    if (link.owner) picture.setOverlay("");
+                }
                 showPeer();
                 updateActions();
             }
             case SESSION_ENDED -> finish("Pengguna sudah menutup sesi.");
-            case STOP -> {
-                showFrame(0, null);
-                setStatus("Pengguna menghentikan berbagi.");
+            case NEXT_SCREEN -> {
+                if (link.owner && stepSync.onNextScreenRequested()) {
+                    picture.setOverlay("Kirim screenshot berikutnya");
+                    setStatus("Pendamping meminta screenshot berikutnya. Tekan Ambil screenshot.");
+                    Toolkit.getDefaultToolkit().beep();
+                    updateActions();
+                }
+            }
+            case REVIEW -> {
+                if (link.owner && stepSync.enterReview()) {
+                    workflowStatus.setText("Pendamping sedang mereview dokumen tutorial, mohon tunggu.");
+                    picture.setOverlay("Pendamping meninjau tutorial");
+                    setStatus("Pendamping sedang meninjau tutorial.");
+                    updateActions();
+                }
             }
             case POINTER, MARK -> {
-                picture.showAnnotation(packet);
-                if (packet.kind() == Kind.MARK && displayedImage != null && packet.frame() == displayedFrame) {
-                    lastMark = new Guide.Step(displayedImage, packet.x(), packet.y(), "");
-                    saveStep.setEnabled(true);
-                    setStatus("Tanda diterima. Simpan jika ingin memasukkannya ke panduan.");
+                if (stepSync.isCurrentFrame(packet.frame())) {
+                    picture.showAnnotation(packet);
                 }
             }
             case CHAT -> {
-                if (link.owner) {
-                    latestInstruction = packet.text();
-                }
                 addChat(link.owner ? "Pendamping" : "Pengguna", packet.text());
+            }
+
+            case TUTORIAL_HTML -> {
+                if (link.owner) {
+                    if (!receivedSaved) {
+                        workflowStatus.setText("Simpan tutorial sebelumnya sebelum menerima tutorial baru.");
+                        break;
+                    }
+                    receivedHtml = packet.htmlBytes();
+                    receivedSaved = false;
+                    exportedFile = null;
+                    openGuide.setEnabled(false);
+                    link.send(packet.receipt());
+                    workflowStatus.setText("Tutorial diterima. Simpan untuk membukanya.");
+                    updateActions();
+                }
+            }
+            case TUTORIAL_RECEIVED -> {
+                if (!link.owner && packet.text().equals(pendingTutorial)) {
+                    pendingTutorial = null;
+                    receiptTimeout.stop();
+                    workflowStatus.setText("Tutorial diterima aplikasi Pengguna; belum tentu disimpan.");
+                    updateActions();
+                }
+            }
+            case ERROR -> {
+                if (pendingTutorial != null) {
+                    pendingTutorial = null;
+                    receiptTimeout.stop();
+                    reconnectRequired = true;
+                    workflowStatus.setText("Transfer gagal atau belum terkonfirmasi. Sambungkan ulang sebelum mencoba lagi.");
+                    updateActions();
+                }
             }
             default -> { }
         }
     }
 
-    private void showFrame(int id, BufferedImage image) {
+    /** Frame dari pasangan (atau 0/null untuk mengosongkan). false jika ditolak karena id tidak naik. */
+    private boolean showFrame(int id, BufferedImage image) {
+        if (id > 0 && image != null) {
+            if (!stepSync.registerFrame(id, image)) {
+                return false;
+            }
+            displayRegistered(id);
+        } else {
+            stepSync.clearLiveFrame();
+            displayedFrame = 0;
+            displayedImage = null;
+            picture.showFrame(0, null);
+        }
+        return true;
+    }
+
+    /** Tampilkan frame yang sudah terdaftar di StepSync (milik sendiri atau dari pasangan). */
+    private void displayRegistered(int id) {
+        BufferedImage snapshot = stepSync.snapshotFor(id);
         displayedFrame = id;
-        displayedImage = image;
-        picture.showFrame(id, image);
+        displayedImage = snapshot;
+        picture.showFrame(id, snapshot);
+    }
+
+    StepSync stepSync() {
+        return stepSync;
     }
 
     private void sendChat() {
@@ -332,31 +562,102 @@ final class SessionWindow extends JFrame {
         conversation.setCaretPosition(conversation.getDocument().getLength());
     }
 
-    private void saveStep() {
-        Guide.Step mark = lastMark;
-        if (mark == null) {
-            return;
+    // Called on the Swing event thread with the image marked by the Pendamping.
+    private void recordMarkedStep(Guide.Step step) {
+        if (link.owner || !SwingUtilities.isEventDispatchThread()) {
+            throw new IllegalStateException("Pencatatan hanya untuk Pendamping pada event thread.");
         }
-        String instruction = (String) JOptionPane.showInputDialog(this,
-                "Instruksi yang ingin disimpan bersama gambar dan lingkaran.",
-                "Simpan langkah", JOptionPane.PLAIN_MESSAGE, null, null, latestInstruction);
-        if (instruction == null || instruction.isBlank()) {
-            return;
-        }
-        steps.add(new Guide.Step(mark.image(), mark.x(), mark.y(), instruction.strip()));
-        if (lastMark == mark) {
-            lastMark = null;
-            saveStep.setEnabled(false);
-        }
-        export.setText("Ekspor panduan (" + steps.size() + ")");
-        export.setEnabled(true);
-        setStatus("Langkah " + steps.size() + " tersimpan dalam panduan sesi.");
+        guide.record(UUID.randomUUID().toString(), step);
+        reviewed = false;
+        export.setText("Ekspor panduan (" + guide.snapshot().size() + ")");
+        updateActions();
     }
 
-    private void exportGuide() {
+    private void reviewGuide() {
+        if (!connected || !paired || exporting || guide.snapshot().isEmpty()) return;
+        workflowStatus.setText("Sedang menyiapkan draf untuk review.");
+        exportGuide(() -> {
+            if (openExportedGuide()) {
+                reviewed = !guide.hasUnexported();
+                workflowStatus.setText("Draf dibuka untuk diperiksa. Kirim setelah selesai review.");
+                updateActions();
+            }
+        });
+    }
+
+    private void sendTutorial() {
+        if (!connected || !paired || exporting || pendingTutorial != null || reconnectRequired
+                || !reviewed || exportedFile == null || guide.hasUnexported()) return;
+        Path file = exportedFile;
+        exporting = true;
+        updateActions();
+        new SwingWorker<Packet, Void>() {
+            @Override protected Packet doInBackground() throws IOException {
+                long size = Files.size(file);
+                if (size <= 0 || size > Wire.MAX_HTML_BYTES) throw new IOException("Ukuran tutorial melebihi batas.");
+                return Packet.tutorial(Files.readAllBytes(file));
+            }
+            @Override protected void done() {
+                exporting = false;
+                try {
+                    Packet packet = get();
+                    if (!connected || !paired || guide.hasUnexported()) {
+                        workflowStatus.setText("Pengiriman dibatalkan; review ulang draf atau sambungkan kembali.");
+                    } else {
+                        pendingTutorial = packet.text();
+                        link.send(packet);
+                        receiptTimeout.restart();
+                        workflowStatus.setText("Mengirim tutorial; menunggu konfirmasi penerimaan.");
+                    }
+                } catch (Exception error) {
+                    workflowStatus.setText("Tutorial gagal disiapkan atau melebihi 8 MiB; draf tetap tersedia.");
+                }
+                updateActions();
+            }
+        }.execute();
+    }
+
+    private void saveTutorial() {
+        if (receivedHtml == null || exporting) return;
+        JFileChooser chooser = new JFileChooser();
+        chooser.setSelectedFile(new java.io.File("Panduan-DeskMentor.html"));
+        if (chooser.showSaveDialog(this) != JFileChooser.APPROVE_OPTION) return;
+        Path file = chooser.getSelectedFile().toPath();
+        if (Files.exists(file) && JOptionPane.showConfirmDialog(this, "Ganti file yang sudah ada?",
+                "Simpan tutorial", JOptionPane.YES_NO_OPTION) != JOptionPane.YES_OPTION) return;
+        byte[] bytes = receivedHtml;
+        exporting = true;
+        updateActions();
+        new SwingWorker<Void, Void>() {
+            @Override protected Void doInBackground() throws IOException {
+                Guide.saveReceived(file, bytes);
+                return null;
+            }
+            @Override protected void done() {
+                exporting = false;
+                try {
+                    get();
+                    if (receivedHtml == bytes) {
+                        receivedSaved = true;
+                        exportedFile = file.toAbsolutePath();
+                        openGuide.setEnabled(true);
+                        workflowStatus.setText("Tutorial tersimpan. Anda dapat membukanya.");
+                    }
+                } catch (Exception error) {
+                    workflowStatus.setText("Tutorial gagal disimpan; data masih tersedia untuk dicoba lagi.");
+                }
+                updateActions();
+            }
+        }.execute();
+    }
+
+    private void exportGuide(Runnable afterSuccess) {
+        if (exporting || guide.snapshot().isEmpty()) return;
+        reviewed = false;
         Path file = Path.of("Panduan", "DeskMentor-" + link.code + "-" + System.currentTimeMillis() + ".html");
-        List<Guide.Step> snapshot = List.copyOf(steps);
-        export.setEnabled(false);
+        List<Guide.Step> snapshot = guide.snapshot();
+        exporting = true;
+        updateActions();
         new SwingWorker<Void, Void>() {
             @Override protected Void doInBackground() throws IOException {
                 Guide.write(file, snapshot);
@@ -364,15 +665,66 @@ final class SessionWindow extends JFrame {
             }
 
             @Override protected void done() {
-                export.setEnabled(true);
+                exporting = false;
                 try {
                     get();
+                    guide.markExported(snapshot);
+                    exportedFile = file.toAbsolutePath();
+                    openGuide.setEnabled(true);
                     setStatus("Tersimpan di folder Panduan. " + file.getFileName());
+                    updateActions();
+                    if (afterSuccess != null) afterSuccess.run();
                 } catch (Exception error) {
                     setStatus("Panduan gagal disimpan. Periksa izin tulis folder aplikasi.");
+                    updateActions();
                 }
             }
         }.execute();
+    }
+
+    private boolean openExportedGuide() {
+        try {
+            if (exportedFile == null || !Desktop.isDesktopSupported()
+                    || !Desktop.getDesktop().isSupported(Desktop.Action.OPEN)) {
+                setStatus("Panduan tidak dapat dibuka otomatis. Buka folder Panduan.");
+                return false;
+            }
+            Desktop.getDesktop().open(exportedFile.toFile());
+            return true;
+        } catch (IOException | RuntimeException error) {
+            setStatus("Panduan tidak dapat dibuka. Buka folder Panduan.");
+            return false;
+        }
+    }
+
+    private void requestExit(boolean closeWindow) {
+        if (exporting) {
+            setStatus("Tunggu ekspor panduan selesai.");
+            return;
+        }
+        Runnable exit = () -> {
+            if (closeWindow) dispose();
+            else finish("Sesi ditinggalkan.");
+        };
+        if (link.owner && !receivedSaved && JOptionPane.showConfirmDialog(this,
+                "Tutorial yang diterima belum disimpan. Tutup tanpa menyimpannya?", "Simpan tutorial",
+                JOptionPane.YES_NO_OPTION) != JOptionPane.YES_OPTION) return;
+        if (!link.owner && guide.hasUnexported()) {
+            Object[] options = {"Ekspor dan tutup", "Tutup tanpa ekspor", "Batal"};
+            int choice = JOptionPane.showOptionDialog(this,
+                    "Ada langkah yang belum diekspor. Ekspor panduan sekarang?",
+                    "Ekspor panduan", JOptionPane.DEFAULT_OPTION, JOptionPane.QUESTION_MESSAGE,
+                    null, options, options[0]);
+            if (choice == 0) {
+                exportGuide(() -> {
+                    if (guide.hasUnexported()) requestExit(closeWindow);
+                    else if (!closeWindow || openExportedGuide()) exit.run();
+                });
+                return;
+            }
+            if (choice != 1) return;
+        }
+        exit.run();
     }
 
     private void finish(String message) {
@@ -381,8 +733,16 @@ final class SessionWindow extends JFrame {
         }
         connected = false;
         paired = false;
+        if (pendingTutorial != null) {
+            pendingTutorial = null;
+            receiptTimeout.stop();
+            workflowStatus.setText("Transfer belum terkonfirmasi; draf tetap tersedia.");
+        }
         link.close();
-        stopCapture(false);
+        captureGeneration++;
+        capturing = false;
+        showFrame(0, null);
+        picture.setOverlay("");
         showPeer();
         leave.setText("Tutup");
         setStatus(message);
@@ -399,10 +759,15 @@ final class SessionWindow extends JFrame {
     private void updateActions() {
         send.setEnabled(connected && paired);
         draft.setEnabled(connected && paired);
-        share.setEnabled(connected);
-        share.setText(capture == null ? demo ? "Bagikan contoh" : "Bagikan area layar" : "Hentikan berbagi");
-        toggleAudio.setEnabled(connected && capture != null);
-        saveStep.setEnabled(lastMark != null);
-        export.setEnabled(!steps.isEmpty());
+        StepSync.Phase phase = stepSync.phase();
+        shot.setEnabled(link.owner && connected && !capturing && phase != StepSync.Phase.REVIEWING);
+        shot.setText(stepSync.screenshotRequested() ? "Ambil screenshot berikutnya" : "Ambil screenshot");
+        chooseArea.setEnabled(connected && !capturing);
+        toggleAudio.setEnabled(connected);
+        next.setEnabled(connected && paired && phase == StepSync.Phase.ANNOTATING);
+        review.setEnabled(connected && paired && phase != StepSync.Phase.REVIEWING && !guide.snapshot().isEmpty());
+        export.setEnabled(!exporting && !guide.snapshot().isEmpty());
+        sendGuide.setEnabled(!link.owner && connected && paired && !exporting && !reconnectRequired && pendingTutorial == null && reviewed && exportedFile != null && !guide.hasUnexported());
+        saveReceived.setEnabled(link.owner && receivedHtml != null && !exporting);
     }
 }
