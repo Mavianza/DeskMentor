@@ -17,7 +17,7 @@ import java.awt.RenderingHints;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
 import java.awt.image.BufferedImage;
-import java.util.function.Consumer;
+import java.util.function.Predicate;
 
 final class PicturePanel extends JPanel {
     private BufferedImage image;
@@ -25,11 +25,13 @@ final class PicturePanel extends JPanel {
     private int highestFrame;
     private Packet pointer;
     private Packet mark;
-    private BufferedImage lockedImage;
-    private Float lockedX;
-    private Float lockedY;
+    private String overlay = "";
 
-    PicturePanel(Consumer<Packet> annotate) {
+    /**
+     * @param annotate dipanggil untuk pointer/tanda lokal; mengembalikan true jika diterima
+     *                 (hanya yang diterima digambar). null berarti panel hanya menampilkan.
+     */
+    PicturePanel(Predicate<Packet> annotate) {
         setBackground(new Color(24, 33, 47));
         setPreferredSize(new Dimension(410, 310));
         getAccessibleContext().setAccessibleName("Tampilan bersama");
@@ -54,16 +56,17 @@ final class PicturePanel extends JPanel {
             }
 
             private void send(MouseEvent event, Kind kind) {
-                if (lockedImage != null || image == null || frame <= 0) {
+                if (image == null || frame <= 0) {
                     return;
                 }
                 Rectangle bounds = imageBounds();
                 if (bounds.contains(event.getPoint())) {
-                    float x = Math.max(0f, Math.min(1f, (float) (event.getX() - bounds.x) / bounds.width));
-                    float y = Math.max(0f, Math.min(1f, (float) (event.getY() - bounds.y) / bounds.height));
+                    float x = normalize(event.getX() - bounds.x, bounds.width);
+                    float y = normalize(event.getY() - bounds.y, bounds.height);
                     Packet packet = Packet.mark(kind, frame, x, y);
-                    annotate.accept(packet);
-                    showAnnotation(packet);
+                    if (annotate.test(packet)) {
+                        showAnnotation(packet);
+                    }
                 }
             }
         };
@@ -104,18 +107,13 @@ final class PicturePanel extends JPanel {
         return image;
     }
 
-    void showLockedSnapshot(BufferedImage snapshot, Float x, Float y) {
-        lockedImage = snapshot;
-        lockedX = x;
-        lockedY = y;
-        repaint();
-    }
-
-    void clearLockedSnapshot() {
-        lockedImage = null;
-        lockedX = null;
-        lockedY = null;
-        repaint();
+    /** Teks status di atas gambar, mis. saat menunggu screenshot berikutnya. Kosong menghapusnya. */
+    void setOverlay(String text) {
+        String value = text == null ? "" : text;
+        if (!value.equals(overlay)) {
+            overlay = value;
+            repaint();
+        }
     }
 
     Rectangle imageBounds() {
@@ -138,40 +136,47 @@ final class PicturePanel extends JPanel {
         Graphics2D drawing = (Graphics2D) graphics.create();
         drawing.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
         drawing.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-        if (lockedImage != null) {
-            Rectangle bounds = imageBounds(lockedImage);
-            if (!bounds.isEmpty()) {
-                drawing.drawImage(lockedImage, bounds.x, bounds.y, bounds.width, bounds.height, null);
-                drawing.clip(bounds);
-                if (lockedX != null && lockedY != null) {
-                    paintRing(drawing, pointX(bounds, lockedX), pointY(bounds, lockedY), 14);
-                }
+        Rectangle bounds = imageBounds(image);
+        if (image == null) {
+            String label = "Belum ada screenshot";
+            FontMetrics metrics = drawing.getFontMetrics();
+            drawing.setColor(new Color(228, 234, 242));
+            drawing.drawString(label, Math.max(8, (getWidth() - metrics.stringWidth(label)) / 2), getHeight() / 2);
+        } else if (!bounds.isEmpty()) {
+            drawing.drawImage(image, bounds.x, bounds.y, bounds.width, bounds.height, null);
+            drawing.clip(bounds);
+            if (mark != null) {
+                paintRing(drawing, pointX(bounds, mark.x()), pointY(bounds, mark.y()), 14);
             }
-        } else {
-            Rectangle bounds = imageBounds(image);
-            if (image == null) {
-                String label = "Belum ada layar yang dibagikan";
-                FontMetrics metrics = drawing.getFontMetrics();
-                drawing.setColor(new Color(228, 234, 242));
-                drawing.drawString(label, Math.max(8, (getWidth() - metrics.stringWidth(label)) / 2), getHeight() / 2);
-            } else if (!bounds.isEmpty()) {
-                drawing.drawImage(image, bounds.x, bounds.y, bounds.width, bounds.height, null);
-                drawing.clip(bounds);
-                if (mark != null) {
-                    paintRing(drawing, pointX(bounds, mark.x()), pointY(bounds, mark.y()), 14);
-                }
-                if (pointer != null) {
-                    int x = pointX(bounds, pointer.x());
-                    int y = pointY(bounds, pointer.y());
-                    drawing.setStroke(new BasicStroke(2.0f));
-                    drawing.setColor(new Color(24, 33, 47));
-                    drawing.fillOval(x - 5, y - 5, 11, 11);
-                    drawing.setColor(new Color(255, 209, 105));
-                    drawing.drawOval(x - 5, y - 5, 11, 11);
-                }
+            if (pointer != null) {
+                int x = pointX(bounds, pointer.x());
+                int y = pointY(bounds, pointer.y());
+                drawing.setStroke(new BasicStroke(2.0f));
+                drawing.setColor(new Color(24, 33, 47));
+                drawing.fillOval(x - 5, y - 5, 11, 11);
+                drawing.setColor(new Color(255, 209, 105));
+                drawing.drawOval(x - 5, y - 5, 11, 11);
             }
+            drawing.setClip(null);
+        }
+        if (!overlay.isEmpty() && getHeight() > 30) {
+            FontMetrics metrics = drawing.getFontMetrics();
+            int width = metrics.stringWidth(overlay) + 20;
+            int x = Math.max(4, (getWidth() - width) / 2);
+            drawing.setColor(new Color(24, 33, 47, 220));
+            drawing.fillRoundRect(x, getHeight() - 34, width, 24, 10, 10);
+            drawing.setColor(new Color(255, 209, 105));
+            drawing.drawString(overlay, x + 10, getHeight() - 17);
         }
         drawing.dispose();
+    }
+
+    /** Kebalikan dari pointX/pointY: posisi piksel di dalam gambar menjadi [0, 1]. */
+    static float normalize(int offset, int size) {
+        if (size <= 1) {
+            return 0f;
+        }
+        return Math.max(0f, Math.min(1f, (float) offset / (size - 1)));
     }
 
     private static int pointX(Rectangle bounds, float normalizedX) {

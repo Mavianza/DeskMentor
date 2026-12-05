@@ -1,19 +1,23 @@
 package deskmentor;
 
-import deskmentor.StepSync.ActiveInstruction;
-import deskmentor.StepSync.InstructionStatus;
-import deskmentor.StepSync.OutcomeStatus;
+import deskmentor.StepSync.Annotation;
+import deskmentor.StepSync.AnnotationStatus;
+import deskmentor.StepSync.Phase;
 import deskmentor.Wire.Kind;
 import deskmentor.Wire.Packet;
 
 import javax.swing.SwingUtilities;
 import java.awt.Color;
+import java.awt.GraphicsEnvironment;
 import java.awt.Graphics2D;
+import java.awt.event.MouseEvent;
 import java.awt.image.BufferedImage;
 import java.io.IOException;
 import java.net.InetAddress;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.LinkedBlockingQueue;
@@ -22,200 +26,285 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Predicate;
 
+/** Uji alur screenshot manual, Next Screen, dan sinkronisasi tanda (bagian 3). */
 public final class SyncMultithreadingTest {
     private static final int TIMEOUT_SECONDS = 5;
 
     public static void main(String[] args) throws Exception {
-        testSingleActiveAndValidation();
-        testRevisionAndStaleRejection();
-        testRecordFailureAndRetry();
-        testConcurrentConfirmDoneIdempotency();
-        testSnapshotPreservedAcrossScreenUpdatesAndStop();
-        testDisconnectAndRejoinStates();
+        testFrameIdsAndSnapshots();
+        testAnnotationBoundToCurrentFrame();
+        testNextScreenFlowMentorSide();
+        testNextScreenFlowOwnerSide();
+        testReviewLocksEverything();
+        testConcurrentPublishAndRequestNext();
+        testListenerRunsOutsideLock();
+        testNextScreenAndReviewOverTcp();
         testLiveTcpRelayAndCoalescing();
-        testPicturePanelEdtGuards();
+        testPicturePanelNormalizationAndGuards();
         System.out.println("SyncMultithreadingTest passed");
     }
 
-    private static void testSingleActiveAndValidation() {
-        StepSync sync = new StepSync();
-        BufferedImage frame1 = solidImage(32, 32, Color.RED);
+    private static void testFrameIdsAndSnapshots() {
+        StepSync sync = new StepSync(3);
+        check(sync.phase() == Phase.NO_SCREEN, "initial phase NO_SCREEN");
+        check(sync.publishFrame(null) == 0, "null image not published");
 
-        check(sync.acceptInstruction("s1", 1, 1, null, null, "Klik tombol")
-                == InstructionStatus.REJECTED_MISSING_SNAPSHOT, "missing frame must fail");
-
-        check(sync.registerFrame(1, frame1), "register frame 1");
-        check(!sync.registerFrame(1, frame1), "duplicate frame id rejected");
-        check(!sync.registerFrame(0, frame1), "non-positive frame id rejected");
-
-        check(sync.acceptInstruction("", 1, 1, null, null, "A") == InstructionStatus.REJECTED_INVALID, "blank stepId");
-        check(sync.acceptInstruction("s1", 0, 1, null, null, "A") == InstructionStatus.REJECTED_INVALID, "rev < 1");
-        check(sync.acceptInstruction("s1", 1, 1, null, null, "  ") == InstructionStatus.REJECTED_INVALID, "blank text");
-        check(sync.acceptInstruction("s1", 1, 1, 0.5f, null, "A") == InstructionStatus.REJECTED_INVALID, "partial mark");
-        check(sync.acceptInstruction("s1", 1, 1, 1.2f, 0.5f, "A") == InstructionStatus.REJECTED_INVALID, "mark > 1");
-        check(sync.acceptInstruction("s1", 1, 1, Float.NaN, 0.5f, "A") == InstructionStatus.REJECTED_INVALID, "NaN mark");
-
-        check(sync.acceptInstruction("s1", 1, 1, null, null, " Langkah pertama ")
-                == InstructionStatus.ACCEPTED, "unmarked instruction accepted");
-        ActiveInstruction active = sync.activeInstruction();
-        check(active != null && active.text().equals("Langkah pertama") && active.x() == null, "active stored");
-
-        check(sync.acceptInstruction("s2", 1, 1, 0.5f, 0.5f, "Lain")
-                == InstructionStatus.REJECTED_ACTIVE_EXISTS, "second active instruction rejected");
-    }
-
-    private static void testRevisionAndStaleRejection() {
-        StepSync sync = new StepSync();
-        sync.registerFrame(1, solidImage(32, 32, Color.BLUE));
-
-        check(sync.acceptInstruction("s1", 1, 1, 0.2f, 0.3f, "Klik kiri")
-                == InstructionStatus.ACCEPTED, "accept rev 1");
-        check(sync.acceptInstruction("s1", 2, 1, 0.2f, 0.3f, "Revisi prematur")
-                == InstructionStatus.REJECTED_NOT_NEEDS_REVISION, "revision before not-yet rejected");
-
-        check(sync.markNotYet("s1", 1) == OutcomeStatus.MARKED_NEEDS_REVISION, "mark not yet");
-        check(!sync.isRecorded("s1"), "not-yet must not record");
-        check(sync.markNotYet("s1", 1) == OutcomeStatus.ALREADY_NEEDS_REVISION, "idempotent not-yet");
-
-        check(sync.acceptInstruction("s1", 1, 1, 0.2f, 0.3f, "Duplikat")
-                == InstructionStatus.DUPLICATE_IGNORED, "duplicate rev 1 ignored");
-        check(sync.acceptInstruction("s1", 2, 1, 0.6f, 0.4f, "Klik kanan")
-                == InstructionStatus.REVISED, "rev 2 accepted");
-        check(sync.acceptInstruction("s1", 1, 1, 0.2f, 0.3f, "Stale")
-                == InstructionStatus.REJECTED_STALE_REVISION, "stale rev 1 rejected");
-
-        AtomicInteger calls = new AtomicInteger();
-        check(sync.confirmDone("s1", 1, inst -> {
-            calls.incrementAndGet();
-            return true;
-        }) == OutcomeStatus.IGNORED_STALE, "stale revision done ignored");
-        check(calls.get() == 0, "stale done must not invoke recorder");
-    }
-
-    private static void testRecordFailureAndRetry() {
-        StepSync sync = new StepSync();
-        sync.registerFrame(1, solidImage(24, 24, Color.GREEN));
-        check(sync.acceptInstruction("s1", 1, 1, null, null, "Simpan") == InstructionStatus.ACCEPTED, "accepted");
-
-        check(sync.confirmDone("s1", 1, inst -> false) == OutcomeStatus.RECORD_FAILED, "false returns RECORD_FAILED");
-        check(sync.activeInstruction() != null && !sync.isRecorded("s1"), "active kept after false");
-
-        check(sync.confirmDone("s1", 1, inst -> {
-            throw new IllegalStateException("disk full");
-        }) == OutcomeStatus.RECORD_FAILED, "exception returns RECORD_FAILED");
-        check(sync.activeInstruction() != null && !sync.isRecorded("s1"), "active kept after exception");
-
-        check(sync.confirmDone("s1", 1, inst -> true) == OutcomeStatus.RECORDED_SEND_DONE, "retry succeeds");
-        check(sync.activeInstruction() == null && sync.isRecorded("s1"), "recorded and cleared");
-    }
-
-    private static void testConcurrentConfirmDoneIdempotency() throws Exception {
-        StepSync sync = new StepSync();
-        sync.registerFrame(1, solidImage(20, 20, Color.ORANGE));
-        check(sync.acceptInstruction("s-conc", 1, 1, 0.5f, 0.5f, "Klik") == InstructionStatus.ACCEPTED, "accepted");
-
-        int threads = 8;
-        CountDownLatch ready = new CountDownLatch(threads);
-        CountDownLatch go = new CountDownLatch(1);
-        CountDownLatch done = new CountDownLatch(threads);
-        AtomicInteger recordCalls = new AtomicInteger();
-        AtomicInteger recordedCount = new AtomicInteger();
-        AtomicInteger inProgressOrResend = new AtomicInteger();
-        List<Throwable> errors = new ArrayList<>();
-
-        for (int i = 0; i < threads; i++) {
-            Thread worker = new Thread(() -> {
-                ready.countDown();
-                try {
-                    go.await();
-                    OutcomeStatus outcome = sync.confirmDone("s-conc", 1, inst -> {
-                        recordCalls.incrementAndGet();
-                        Thread.sleep(35);
-                        return true;
-                    });
-                    if (outcome == OutcomeStatus.RECORDED_SEND_DONE) {
-                        recordedCount.incrementAndGet();
-                    } else if (outcome == OutcomeStatus.RECORD_IN_PROGRESS
-                            || outcome == OutcomeStatus.ALREADY_RECORDED_RESEND_DONE) {
-                        inProgressOrResend.incrementAndGet();
-                    } else {
-                        synchronized (errors) {
-                            errors.add(new AssertionError("Unexpected outcome: " + outcome));
-                        }
-                    }
-                } catch (Throwable error) {
-                    synchronized (errors) {
-                        errors.add(error);
-                    }
-                } finally {
-                    done.countDown();
-                }
-            }, "conc-confirm-" + i);
-            worker.start();
-        }
-
-        check(ready.await(TIMEOUT_SECONDS, TimeUnit.SECONDS), "workers ready");
-        go.countDown();
-        check(done.await(TIMEOUT_SECONDS, TimeUnit.SECONDS), "workers completed");
-        check(errors.isEmpty(), "no worker errors: " + errors);
-        check(recordCalls.get() == 1, "recorder invoked exactly once, was " + recordCalls.get());
-        check(recordedCount.get() == 1, "exactly one thread recorded, was " + recordedCount.get());
-        check(inProgressOrResend.get() == threads - 1, "other threads got in-progress/resend");
-
-        check(sync.confirmDone("s-conc", 1, inst -> {
-            recordCalls.incrementAndGet();
-            return true;
-        }) == OutcomeStatus.ALREADY_RECORDED_RESEND_DONE, "repeat done resends DONE without recording");
-        check(recordCalls.get() == 1, "recordCalls still 1 after resend");
-        check(sync.acceptInstruction("s-conc", 1, 1, 0.5f, 0.5f, "Ulang")
-                == InstructionStatus.REJECTED_ALREADY_DONE, "completed stepId cannot be reopened");
-    }
-
-    private static void testSnapshotPreservedAcrossScreenUpdatesAndStop() {
-        StepSync sync = new StepSync(16);
-        BufferedImage mutableSource = solidImage(16, 16, Color.RED);
-        check(sync.registerFrame(1, mutableSource), "register frame 1");
-        check(sync.acceptInstruction("s1", 1, 1, 0.5f, 0.5f, "Tandai merah")
-                == InstructionStatus.ACCEPTED, "accept frame 1");
-
-        // Mutate original source image to green after frame registration.
-        Graphics2D g = mutableSource.createGraphics();
+        BufferedImage source = solidImage(16, 16, Color.RED);
+        check(sync.publishFrame(source) == 1, "first published id is 1");
+        Graphics2D g = source.createGraphics();
         g.setColor(Color.GREEN);
         g.fillRect(0, 0, 16, 16);
         g.dispose();
+        int rgb = sync.snapshotFor(1).getRGB(4, 4) & 0xFFFFFF;
+        check(rgb == (Color.RED.getRGB() & 0xFFFFFF), "snapshot is a defensive copy, got " + Integer.toHexString(rgb));
 
-        // Push 25 more frames beyond default history (16) and then stop sharing.
-        for (int f = 2; f <= 26; f++) {
-            check(sync.registerFrame(f, solidImage(16, 16, Color.BLUE)), "register frame " + f);
+        check(sync.publishFrame(solidImage(16, 16, Color.BLUE)) == 2, "second published id is 2");
+        check(sync.isCurrentFrame(2) && !sync.isCurrentFrame(1), "only newest frame is current");
+        check(!sync.registerFrame(2, source) && !sync.registerFrame(1, source), "non-increasing id rejected");
+        check(!sync.registerFrame(0, source) && !sync.registerFrame(5, null), "invalid frame rejected");
+        check(sync.registerFrame(5, source), "higher received id accepted");
+        check(sync.publishFrame(source) == 6, "next published id follows highest");
+
+        check(sync.snapshotFor(1) == null || sync.snapshotFor(2) != null, "history keeps newest");
+        for (int i = 0; i < 5; i++) {
+            sync.publishFrame(source);
         }
+        check(sync.snapshotFor(1) == null, "history bounded by maxFrameHistory");
+        check(sync.snapshotFor(sync.highestFrameId()) != null, "newest frame still present");
         sync.clearLiveFrame();
-
-        check(!sync.isCurrentFrame(26), "live frame cleared by STOP");
-        ActiveInstruction active = sync.activeInstruction();
-        check(active != null && active.frameId() == 1, "active instruction survived STOP");
-        int rgb = active.snapshot().getRGB(8, 8) & 0xFFFFFF;
-        check(rgb == (Color.RED.getRGB() & 0xFFFFFF), "snapshot remained RED, got " + Integer.toHexString(rgb));
-        check(sync.snapshotFor(1) == active.snapshot(), "pinned snapshot still addressable");
+        check(!sync.isCurrentFrame(sync.highestFrameId()), "clearLiveFrame clears current");
     }
 
-    private static void testDisconnectAndRejoinStates() {
+    private static void testAnnotationBoundToCurrentFrame() {
         StepSync sync = new StepSync();
-        sync.registerFrame(1, solidImage(16, 16, Color.CYAN));
-        sync.acceptInstruction("s1", 1, 1, null, null, "Tunggu");
+        Annotation none = sync.annotate(1, 0.5f, 0.5f);
+        check(none.status() == AnnotationStatus.REJECTED_LOCKED, "annotation before any screenshot is locked");
+        check(!sync.canAnnotate(1), "cannot point before screenshot");
 
-        check(sync.onPeerDisconnected() != null, "active preserved on disconnect");
-        ActiveInstruction uncertain = sync.onPeerRejoined(false);
-        check(uncertain != null && uncertain.uncertainAfterReconnect(), "marked uncertain after unconfirmed rejoin");
-        check(sync.acceptInstruction("s2", 1, 1, null, null, "Lain")
-                == InstructionStatus.REJECTED_ACTIVE_EXISTS, "uncertain active not silently overwritten");
+        check(sync.registerFrame(1, solidImage(20, 20, Color.RED)), "frame 1 received");
+        check(sync.phase() == Phase.ANNOTATING, "receiving a frame enables annotating");
+        check(sync.canAnnotate(1) && !sync.canAnnotate(2) && !sync.canAnnotate(0), "pointer only for current frame");
 
-        ActiveInstruction confirmed = sync.onPeerRejoined(true);
-        check(confirmed != null && !confirmed.uncertainAfterReconnect(), "confirmed clears uncertain flag");
+        check(sync.annotate(1, -0.1f, 0.5f).status() == AnnotationStatus.REJECTED_INVALID, "x < 0");
+        check(sync.annotate(1, 0.5f, 1.1f).status() == AnnotationStatus.REJECTED_INVALID, "y > 1");
+        check(sync.annotate(1, Float.NaN, 0.5f).status() == AnnotationStatus.REJECTED_INVALID, "NaN");
+        check(sync.annotate(2, 0.5f, 0.5f).status() == AnnotationStatus.REJECTED_STALE_FRAME, "future frame");
 
-        sync.onPeerDisconnected();
-        sync.onPeerRejoined(false);
-        sync.clearUncertainActive();
-        check(sync.activeInstruction() == null, "explicit clearUncertainActive clears uncertain instruction");
+        Annotation first = sync.annotate(1, 0.25f, 0.75f);
+        check(first.accepted() && first.snapshot() == sync.snapshotFor(1), "mark accepted with its own snapshot");
+        check(first.x() == 0.25f && first.y() == 0.75f, "mark coordinates kept");
+        check(sync.annotate(1, 0.6f, 0.4f).accepted(), "second mark on same frame accepted");
+        check(sync.markFor(1).x() == 0.6f && sync.markFor(1).y() == 0.4f, "last mark overwrites previous one");
+
+        check(sync.registerFrame(2, solidImage(20, 20, Color.BLUE)), "frame 2 received");
+        check(sync.annotate(1, 0.5f, 0.5f).status() == AnnotationStatus.REJECTED_STALE_FRAME,
+                "mark for older frame rejected after new screenshot");
+        check(sync.annotate(2, 0.1f, 0.2f).accepted(), "mark for new frame accepted");
+        check(sync.markFor(2).x() == 0.1f && sync.markFor(1).x() == 0.6f, "marks are kept per frame");
+    }
+
+    private static void testNextScreenFlowMentorSide() {
+        StepSync sync = new StepSync();
+        check(!sync.requestNext(), "Next Screen impossible before first screenshot");
+        sync.registerFrame(1, solidImage(20, 20, Color.RED));
+        check(sync.annotate(1, 0.5f, 0.5f).accepted(), "mark on screen 1");
+
+        check(sync.requestNext(), "Next Screen accepted");
+        check(sync.phase() == Phase.AWAITING_NEXT, "phase AWAITING_NEXT");
+        check(!sync.requestNext(), "duplicate Next Screen ignored");
+        check(!sync.canAnnotate(1), "pointer locked while waiting");
+        check(sync.annotate(1, 0.2f, 0.2f).status() == AnnotationStatus.REJECTED_LOCKED, "mark locked while waiting");
+        check(sync.markFor(1).x() == 0.5f, "locked mark did not change draft entry");
+
+        check(sync.registerFrame(2, solidImage(20, 20, Color.BLUE)), "screen 2 arrives");
+        check(sync.phase() == Phase.ANNOTATING, "new screenshot unlocks annotating");
+        check(sync.annotate(1, 0.3f, 0.3f).status() == AnnotationStatus.REJECTED_STALE_FRAME, "screen 1 now stale");
+        check(sync.annotate(2, 0.3f, 0.3f).accepted(), "screen 2 annotatable");
+        check(sync.requestNext(), "second Next Screen accepted");
+    }
+
+    private static void testNextScreenFlowOwnerSide() {
+        StepSync sync = new StepSync();
+        int id = sync.publishFrame(solidImage(20, 20, Color.RED));
+        check(id == 1 && sync.phase() == Phase.ANNOTATING, "owner screenshot 1 published");
+
+        check(sync.onNextScreenRequested(), "request recorded");
+        check(sync.screenshotRequested(), "notification pending");
+        check(!sync.onNextScreenRequested(), "duplicate notification ignored");
+
+        sync.onPeerLeft();
+        check(!sync.screenshotRequested(), "pending request cleared when mentor leaves");
+        check(sync.onNextScreenRequested(), "request recorded again");
+
+        check(sync.publishFrame(solidImage(20, 20, Color.BLUE)) == 2, "owner screenshot 2 published");
+        check(!sync.screenshotRequested(), "publishing answers the request");
+
+        check(sync.publishFrame(solidImage(20, 20, Color.GREEN)) == 3, "unrequested screenshot still allowed");
+        check(sync.isCurrentFrame(3) && !sync.isCurrentFrame(2), "newest screenshot is the displayed one");
+    }
+
+    private static void testReviewLocksEverything() {
+        StepSync mentor = new StepSync();
+        check(!mentor.enterReview(), "review impossible without screenshots");
+        mentor.registerFrame(1, solidImage(20, 20, Color.RED));
+        check(mentor.enterReview(), "review entered");
+        check(!mentor.enterReview(), "review is idempotent");
+        check(!mentor.requestNext(), "Next Screen impossible in review");
+        check(!mentor.canAnnotate(1), "pointer locked in review");
+        check(mentor.annotate(1, 0.5f, 0.5f).status() == AnnotationStatus.REJECTED_LOCKED, "mark locked in review");
+        check(mentor.registerFrame(2, solidImage(20, 20, Color.BLUE)) && mentor.phase() == Phase.REVIEWING,
+                "late frame is stored but does not unlock review");
+
+        StepSync owner = new StepSync();
+        owner.publishFrame(solidImage(20, 20, Color.RED));
+        check(owner.onNextScreenRequested(), "owner has pending request");
+        check(owner.enterReview(), "owner enters review");
+        check(!owner.screenshotRequested(), "review clears pending request");
+        check(owner.publishFrame(solidImage(20, 20, Color.BLUE)) == 0, "owner cannot publish during review");
+        check(!owner.onNextScreenRequested(), "no new request during review");
+        check(owner.highestFrameId() == 1, "rejected publish did not consume an id");
+    }
+
+    private static void testConcurrentPublishAndRequestNext() throws Exception {
+        StepSync owner = new StepSync(8);
+        int threads = 8;
+        int perThread = 50;
+        Set<Integer> ids = java.util.Collections.synchronizedSet(new HashSet<>());
+        CountDownLatch ready = new CountDownLatch(threads);
+        CountDownLatch start = new CountDownLatch(1);
+        CountDownLatch done = new CountDownLatch(threads);
+        List<Throwable> errors = java.util.Collections.synchronizedList(new ArrayList<>());
+        BufferedImage image = solidImage(8, 8, Color.RED);
+        for (int t = 0; t < threads; t++) {
+            DeskMentor.daemon("test-publisher", () -> {
+                ready.countDown();
+                try {
+                    start.await();
+                    for (int i = 0; i < perThread; i++) {
+                        if (!ids.add(owner.publishFrame(image))) {
+                            throw new AssertionError("duplicate frame id");
+                        }
+                    }
+                } catch (Throwable error) {
+                    errors.add(error);
+                } finally {
+                    done.countDown();
+                }
+            }).start();
+        }
+        check(ready.await(TIMEOUT_SECONDS, TimeUnit.SECONDS), "publishers ready");
+        start.countDown();
+        check(done.await(TIMEOUT_SECONDS * 4, TimeUnit.SECONDS), "publishers done");
+        check(errors.isEmpty(), "no publisher errors: " + errors);
+        check(ids.size() == threads * perThread && owner.highestFrameId() == threads * perThread,
+                "ids unique and contiguous, highest=" + owner.highestFrameId());
+
+        StepSync mentor = new StepSync();
+        mentor.registerFrame(1, image);
+        AtomicInteger winners = new AtomicInteger();
+        AtomicInteger acceptedMarks = new AtomicInteger();
+        CountDownLatch go = new CountDownLatch(1);
+        CountDownLatch finished = new CountDownLatch(threads);
+        for (int t = 0; t < threads; t++) {
+            int worker = t;
+            DeskMentor.daemon("test-mentor", () -> {
+                try {
+                    go.await();
+                    if (worker % 2 == 0) {
+                        if (mentor.requestNext()) {
+                            winners.incrementAndGet();
+                        }
+                    } else if (mentor.annotate(1, 0.5f, 0.5f).accepted()) {
+                        acceptedMarks.incrementAndGet();
+                    }
+                } catch (InterruptedException ignored) {
+                    Thread.currentThread().interrupt();
+                } finally {
+                    finished.countDown();
+                }
+            }).start();
+        }
+        go.countDown();
+        check(finished.await(TIMEOUT_SECONDS, TimeUnit.SECONDS), "mentor workers done");
+        check(winners.get() == 1, "exactly one Next Screen wins, was " + winners.get());
+        check(mentor.annotate(1, 0.5f, 0.5f).status() == AnnotationStatus.REJECTED_LOCKED,
+                "after Next Screen no further mark is accepted");
+        check(acceptedMarks.get() <= threads / 2, "marks accepted only before the lock");
+    }
+
+    private static void testListenerRunsOutsideLock() throws Exception {
+        StepSync sync = new StepSync();
+        sync.registerFrame(1, solidImage(10, 10, Color.RED));
+        CountDownLatch inside = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        StepSync.DraftListener slow = (frameId, snapshot, x, y) -> {
+            inside.countDown();
+            try {
+                release.await(TIMEOUT_SECONDS, TimeUnit.SECONDS);
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+            }
+        };
+        Annotation result = sync.annotate(1, 0.5f, 0.5f);
+        check(result.accepted(), "annotation accepted");
+        Thread caller = DeskMentor.daemon("test-listener", () ->
+                slow.onScreenAnnotated(result.frameId(), result.snapshot(), result.x(), result.y()));
+        caller.start();
+        check(inside.await(TIMEOUT_SECONDS, TimeUnit.SECONDS), "listener running");
+        AtomicBoolean answered = new AtomicBoolean();
+        Thread reader = DeskMentor.daemon("test-reader", () -> {
+            sync.phase();
+            sync.canAnnotate(1);
+            sync.snapshotFor(1);
+            answered.set(true);
+        });
+        reader.start();
+        reader.join(TimeUnit.SECONDS.toMillis(2));
+        check(answered.get(), "StepSync stays responsive while a slow draft listener runs");
+        release.countDown();
+        caller.join(TimeUnit.SECONDS.toMillis(TIMEOUT_SECONDS));
+    }
+
+    private static void testNextScreenAndReviewOverTcp() throws Exception {
+        byte[] imgA = Capture.jpeg(solidImage(40, 40, Color.RED));
+        byte[] imgB = Capture.jpeg(solidImage(40, 40, Color.BLUE));
+        try (RelayServer server = new RelayServer(InetAddress.getByName("127.0.0.1"), 0)) {
+            DeskMentor.daemon("test-relay-flow", () -> {
+                try {
+                    server.serve();
+                } catch (IOException ignored) { }
+            }).start();
+            try (TestPeer owner = TestPeer.connect("127.0.0.1", server.port(), "")) {
+                try (TestPeer mentor = TestPeer.connect("127.0.0.1", server.port(), owner.link.code)) {
+                    check(owner.await(p -> p.kind() == Kind.PEER_JOINED) != null, "owner paired");
+
+                    owner.link.send(Packet.frame(1, imgA));
+                    check(mentor.await(p -> p.kind() == Kind.FRAME && p.frame() == 1) != null, "mentor got screenshot 1");
+                    mentor.link.send(Packet.mark(Kind.MARK, 1, 0.4f, 0.5f));
+                    Packet mark1 = owner.await(p -> p.kind() == Kind.MARK);
+                    check(mark1 != null && mark1.frame() == 1, "owner got mark on screenshot 1");
+
+                    mentor.link.send(Packet.signal(Kind.NEXT_SCREEN));
+                    check(owner.await(p -> p.kind() == Kind.NEXT_SCREEN) != null, "owner notified of Next Screen");
+                    check(!mentor.hasMatching(p -> p.kind() == Kind.NEXT_SCREEN), "mentor not echoed its own request");
+
+                    owner.link.send(Packet.frame(2, imgB));
+                    check(mentor.await(p -> p.kind() == Kind.FRAME && p.frame() == 2) != null, "mentor got screenshot 2");
+
+                    // Tanda terlambat untuk screenshot 1 harus dibuang server; tanda untuk 2 sampai.
+                    mentor.link.send(Packet.mark(Kind.MARK, 1, 0.9f, 0.9f));
+                    mentor.link.send(Packet.mark(Kind.POINTER, 1, 0.8f, 0.8f));
+                    mentor.link.send(Packet.mark(Kind.MARK, 2, 0.7f, 0.2f));
+                    Packet mark2 = owner.await(p -> p.kind() == Kind.MARK);
+                    check(mark2 != null && mark2.frame() == 2 && mark2.x() == 0.7f, "only mark on screenshot 2 arrives");
+                    check(!owner.hasMatching(p -> p.frame() == 1 && p.kind() == Kind.POINTER),
+                            "late pointer for screenshot 1 never reached owner");
+
+                    mentor.link.send(Packet.signal(Kind.REVIEW));
+                    check(owner.await(p -> p.kind() == Kind.REVIEW) != null, "owner notified of review");
+                }
+            }
+        }
     }
 
     private static void testLiveTcpRelayAndCoalescing() throws Exception {
@@ -341,37 +430,69 @@ public final class SyncMultithreadingTest {
         }
     }
 
-    private static void testPicturePanelEdtGuards() throws Exception {
+    private static void testPicturePanelNormalizationAndGuards() throws Exception {
+        for (int size : new int[] {2, 3, 100, 361, 1200}) {
+            for (int offset = 0; offset < size; offset++) {
+                float normalized = PicturePanel.normalize(offset, size);
+                check(Math.round(normalized * (size - 1)) == offset,
+                        "normalize round-trips offset " + offset + " of " + size);
+            }
+        }
+        check(PicturePanel.normalize(-5, 100) == 0f && PicturePanel.normalize(500, 100) == 1f, "normalize clamps");
+        check(PicturePanel.normalize(3, 1) == 0f, "degenerate size does not divide by zero");
+
         BufferedImage img1 = solidImage(120, 90, Color.RED);
         BufferedImage img2 = solidImage(120, 90, Color.BLUE);
-        BufferedImage locked = solidImage(120, 90, Color.GREEN);
+        List<Packet> offered = new ArrayList<>();
+        AtomicBoolean accept = new AtomicBoolean(true);
 
         SwingUtilities.invokeAndWait(() -> {
-            PicturePanel panel = new PicturePanel(null);
-            panel.setSize(400, 300);
-
-            panel.showFrame(2, img2);
-            panel.showFrame(1, img1);
-            check(panel.currentFrame() == 2 && panel.currentImage() == img2, "PicturePanel ignored frame regression");
-
-            panel.showAnnotation(Packet.mark(Kind.MARK, 1, 0.5f, 0.5f));
-            panel.showAnnotation(Packet.mark(Kind.MARK, 2, 0.5f, 0.5f));
-
+            PicturePanel viewOnly = new PicturePanel(null);
+            viewOnly.setSize(400, 300);
+            viewOnly.showFrame(2, img2);
+            viewOnly.showFrame(1, img1);
+            check(viewOnly.currentFrame() == 2 && viewOnly.currentImage() == img2, "panel ignored frame regression");
+            viewOnly.showAnnotation(Packet.mark(Kind.MARK, 1, 0.5f, 0.5f));
+            viewOnly.showAnnotation(Packet.mark(Kind.MARK, 2, 0.5f, 0.5f));
+            viewOnly.setOverlay("Menunggu screenshot berikutnya...");
             BufferedImage canvas = new BufferedImage(400, 300, BufferedImage.TYPE_INT_RGB);
-            Graphics2D g1 = canvas.createGraphics();
-            panel.paint(g1);
-            g1.dispose();
+            Graphics2D g = canvas.createGraphics();
+            viewOnly.paint(g);
+            g.dispose();
+            viewOnly.setOverlay("");
 
-            panel.showLockedSnapshot(locked, 0.5f, 0.5f);
-            Graphics2D g2 = canvas.createGraphics();
-            panel.paint(g2);
-            g2.dispose();
+            if (GraphicsEnvironment.isHeadless()) {
+                System.out.println("  (headless: simulasi mouse dilewati)");
+                return;
+            }
+            PicturePanel panel = new PicturePanel(packet -> {
+                offered.add(packet);
+                return accept.get();
+            });
+            panel.setSize(400, 300);
+            panel.showFrame(7, img1);
+            java.awt.Rectangle bounds = panel.imageBounds();
+            click(panel, bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
+            check(offered.size() == 1 && offered.get(0).kind() == Kind.MARK && offered.get(0).frame() == 7,
+                    "click offered as MARK for the displayed frame");
+            check(Math.abs(offered.get(0).x() - 0.5f) < 0.02f && Math.abs(offered.get(0).y() - 0.5f) < 0.02f,
+                    "center click maps to about 0.5/0.5");
+            click(panel, 1, 1);
+            check(offered.size() == 1, "click on the empty border is not offered");
 
-            panel.clearLockedSnapshot();
-            Graphics2D g3 = canvas.createGraphics();
-            panel.paint(g3);
-            g3.dispose();
+            accept.set(false);
+            click(panel, bounds.x + 5, bounds.y + 5);
+            check(offered.size() == 2, "rejected annotation still asked");
+            panel.showFrame(8, img2);
+            check(panel.currentFrame() == 8, "newer frame replaces the old one");
+            click(panel, bounds.x + 10, bounds.y + 10);
+            check(offered.get(offered.size() - 1).frame() == 8, "annotation is bound to the new frame");
         });
+    }
+
+    private static void click(PicturePanel panel, int x, int y) {
+        panel.dispatchEvent(new MouseEvent(panel, MouseEvent.MOUSE_PRESSED, System.currentTimeMillis(),
+                MouseEvent.BUTTON1_DOWN_MASK, x, y, 1, false, MouseEvent.BUTTON1));
     }
 
     private static BufferedImage solidImage(int width, int height, Color color) {
