@@ -62,22 +62,22 @@ Dokumen ini disusun oleh **Muhammad Alfath Mavianza (Bagian 1 — TCP Socket & P
 
 ---
 
-## 5. Bagian yang Perlu Disesuaikan untuk Alur Opsi 2 *(Tahap Integrasi Berikutnya)*
+## 5. Alur Opsi 2 pada feature/tcp-workflow
 
-Branch ini sengaja belum mengimplementasikan paket alur Opsi 2 sambil menunggu kesepakatan kontrak `Wire.Kind` dari tim (terutama Devita & Oming). Titik penyesuaian yang sudah disiapkan:
+Lanjutan dari 6987f96. Versi ini menyediakan jalur TCP dan contoh kontrak Wire untuk ditinjau Devita. Gunakan versi protokol yang sama pada server dan kedua klien. Nomor jenis lama dipertahankan. Klien lama tidak memahami empat jenis baru. Saat menggabungkan Wire.java pertahankan optimasi stream Devita dan urutan enum berikut setelah STOP.
 
-1. **Perutean paket baru di `RelayServer.relay()`** (lihat komentar pada baris `// Anggota 1 & 2: tambahkan perutean paket alur terbaru di sini setelah Wire.Kind disepakati.`):
-   - **`Next Screen`** (Pendamping → Pengguna): hanya izinkan jika `mentor` aktif; server murni meneruskan notifikasi tanpa memicu capture otomatis.
-   - **Status `Review`** (Pendamping → Pengguna): hanya izinkan jika `mentor` aktif; bila Pendamping putus saat review, sinyal `PEER_LEFT` yang sudah ada harus dipakai UI Pengguna untuk membersihkan status tunggu.
-   - **Transfer `Tutorial Final HTML`** (Pendamping → Pengguna): hanya izinkan jika `mentor` aktif; **jangan** menumpangkannya pada `CHAT` (`MAX_TEXT = 600`) atau `FRAME` (`MAX_IMAGE_BYTES = 1,6 MB`).
-   - **Konfirmasi Penerimaan / ACK** *(opsional)* (Pengguna → Pendamping): hanya izinkan jika `owner` aktif.
-2. **Batas ukuran & kapasitas antrean (`PeerSender.MAX_QUEUE = 64` & `ClientLink.MAX_OUTBOUND = 64`):**
-   - Jika transfer HTML final memakai skema *chunking*, pastikan jumlah potongan yang diantrekan tidak melebihi batas 64 paket sekaligus (atau koordinasikan ukuran paket / mekanisme jeda dengan Devita & Amanta) agar antrean tidak overflow dan memutus sesi di tengah transfer.
-3. **Kebijakan privasi `session.latest` saat Pendamping rejoin (`RelayServer.java`, baris 301–303):**
-   - Saat ini frame terakhir masih dikirim ulang otomatis ke Pendamping yang rejoin bila Pengguna belum mengirim `STOP` (kebijakan sementara).
-   - Jika untuk Opsi 2 tim memutuskan Pengguna harus memberi persetujuan ulang setelah Pendamping terputus, cukup tambahkan `session.latest = null;` di cabang `else if (member == session.mentor)` pada `RelayServer.leave()` (serta sesuaikan asersi pada `TcpSessionTest` & `SyncMultithreadingTest`).
+| Paket | Pengirim | Pemakaian |
+|---|---|---|
+| NEXT_SCREEN | Pendamping | link.send(Packet.signal(Kind.NEXT_SCREEN)) untuk meminta gambar. Pengguna memutuskan kapan mengirim. |
+| REVIEW | Pendamping | link.send(Packet.signal(Kind.REVIEW)) untuk memberi tahu bahwa tutorial sedang ditinjau. |
+| TUTORIAL_HTML | Pendamping | Buat Packet.tutorial(bytes) dari isi HTML UTF-8 dan simpan packet.text() sebagai ID sebelum link.send(packet). |
+| TUTORIAL_RECEIVED | Pengguna | Setelah menerima seluruh data dengan packet.htmlBytes() dan menyimpannya di memori, panggil link.send(packet.receipt()). |
 
----
+Dua sinyal pertama hanya berisi tag. Paket tutorial berisi tag, UUID melalui writeUTF, panjang int, lalu 1 byte sampai 8 MiB data. ACK memuat tag dan UUID. Satu tutorial menempati satu slot antrean dan dikirim sebagai satu pesan logis melalui TCP. Batas ukuran adalah usulan. Periksa Files.size sebelum membaca berkas. Tampilkan peringatan jika terlalu besar dan pertahankan draf. Transfer besar dapat menunda chat pada koneksi yang sama.
+
+Oming menghubungkan tombol dan penanganan paket ke jendela sesi yang aktif. Tampilkan konfirmasi penerimaan hanya jika ID cocok. ACK membuktikan data diterima aplikasi, bukan disimpan ke disk. Jangan membuka HTML otomatis. Jika terputus, pertahankan draf, bersihkan status tunggu dan jangan tampilkan sukses. Bila ACK tidak tiba, tampilkan status belum terkonfirmasi dan minta pendamping menyambung ulang sebelum mencoba lagi dengan UUID baru. Server menghapus transfer tertunda saat pasangan keluar. Pertahankan kebijakan lama untuk gambar terakhir hingga tim memutuskan perubahan.
+
+Amanta menangani screenshot manual dan urutan tampilan. Devita meninjau format dan batas pesan. Jalankan TcpWorkflowTest selain tes lama. Pengujian TCP10 memeriksa sisi jaringan saja. Pengujian draf, unduhan dan tampilan masih memerlukan integrasi GUI.
 
 ## 6. Pengujian Wajib Setelah Integrasi
 
@@ -91,6 +91,7 @@ $sources += @(Get-ChildItem .\tests\deskmentor -Filter *.java | ForEach-Object {
 javac --release 17 -encoding UTF-8 -d build-verify $sources
 
 # 2. Jalankan seluruh suite pengujian otomatis
+java -cp build-verify deskmentor.TcpWorkflowTest
 java -cp build-verify deskmentor.TcpSessionTest
 java -cp build-verify deskmentor.SyncMultithreadingTest
 java -cp build-verify deskmentor.GuideTest
@@ -98,6 +99,6 @@ java -cp build-verify deskmentor.GuideTest
 
 Daftar verifikasi tambahan pasca-integrasi:
 - **TCP01–TCP09 & Hardening (`TcpSessionTest`):** Seluruh 15 skenario harus tetap **PASS**.
-- **TCP10 *(setelah paket Opsi 2 ditambahkan)*:** Simulasikan koneksi putus di tengah pengiriman HTML final → pastikan tidak ada status sukses palsu di Pendamping, berkas parsial tidak dibuka di Pengguna, dan draf Pendamping tetap tersimpan.
+- **TCP10 dan verifikasi antarmuka:** Simulasikan koneksi putus di tengah pengiriman HTML final → pastikan tidak ada status sukses palsu di Pendamping, berkas parsial tidak dibuka di Pengguna, dan draf Pendamping tetap tersimpan.
 - **Uji Demo 1 Laptop (`--demo`):** Pastikan dua jendela demo tetap terbuka dan berfungsi.
 - **Uji Jaringan 2 Laptop (LAN):** Jalankan `--server 0.0.0.0 5050` di Laptop A, hubungkan Laptop B lewat IPv4 LAN yang ditampilkan konsol, uji buat sesi, gabung, penolakan klien ke-3, pendamping rejoin, dan akhir sesi.

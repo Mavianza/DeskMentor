@@ -48,6 +48,7 @@ final class RelayServer implements AutoCloseable {
         PeerSender mentor;
         Packet latest;
         int highestFrameId;
+        String pendingTutorial;
         boolean ended;
 
         Session(PeerSender owner) {
@@ -374,7 +375,25 @@ final class RelayServer implements AutoCloseable {
                     }
                 }
                 case CHAT -> enqueue(recipient, packet);
-                // Anggota 1 & 2: tambahkan perutean paket alur terbaru di sini setelah Wire.Kind disepakati.
+                case NEXT_SCREEN, REVIEW -> {
+                    // Permintaan layar hanya memberi tahu pengguna, tanpa mengambil gambar.
+                    if (mentor) enqueue(session.owner, packet);
+                }
+                case TUTORIAL_HTML -> {
+                    if (!mentor) return;
+                    if (session.pendingTutorial != null) {
+                        enqueue(sender, Packet.text(Kind.ERROR, "Masih menunggu konfirmasi tutorial."));
+                    } else if (session.owner.enqueue(packet)) {
+                        session.pendingTutorial = packet.text();
+                    }
+                }
+                case TUTORIAL_RECEIVED -> {
+                    // Hanya pengguna yang dapat mengonfirmasi transfer aktif di sesi ini.
+                    if (owner && packet.text().equals(session.pendingTutorial)) {
+                        session.pendingTutorial = null;
+                        enqueue(session.mentor, packet);
+                    }
+                }
                 default -> { }
             }
         }
@@ -390,11 +409,13 @@ final class RelayServer implements AutoCloseable {
                 sessions.remove(code, session);
                 PeerSender mentor = session.mentor;
                 session.mentor = null;
+                session.pendingTutorial = null;
                 if (mentor != null) {
                     mentor.closeAfterDrain(Packet.signal(Kind.SESSION_ENDED));
                 }
             } else if (member == session.mentor) {
                 session.mentor = null;
+                session.pendingTutorial = null;
                 mentorLeft = !session.ended;
                 if (mentorLeft) {
                     enqueue(session.owner, Packet.signal(Kind.PEER_LEFT));
