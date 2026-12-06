@@ -9,9 +9,11 @@ import java.util.Map;
  * Koordinator state screenshot yang aman antar-thread untuk satu jendela sesi.
  *
  * <p>Alur: Pengguna mengirim screenshot satu per satu, Pendamping memberi tanda,
- * lalu meminta screenshot berikutnya (Next Screen) atau masuk review. Kelas ini
- * hanya menyimpan state; tidak ada I/O (jaringan, berkas, Swing) di dalam kunci.
- * Pemanggil mengirim paket dan memanggil listener setelah metode kembali.
+ * meminta screenshot berikutnya (Next Screen), atau meninjau draf tutorial.
+ * Pertukaran screenshot tetap terbuka saat review dan baru terkunci setelah
+ * tutorial final dikirim/diterima. Kelas ini hanya menyimpan state; tidak ada
+ * I/O (jaringan, berkas, Swing) di dalam kunci. Pemanggil mengirim paket dan
+ * memanggil listener setelah metode kembali.
  */
 final class StepSync {
     private static final int DEFAULT_FRAME_HISTORY = 16;
@@ -23,8 +25,8 @@ final class StepSync {
         ANNOTATING,
         /** Pendamping sudah meminta screenshot berikutnya; anotasi terkunci. */
         AWAITING_NEXT,
-        /** Pendamping meninjau tutorial; anotasi dan screenshot baru terkunci. */
-        REVIEWING
+        /** Tutorial final sudah dikirim/diterima; anotasi dan screenshot baru terkunci. */
+        FINISHED
     }
 
     enum AnnotationStatus {
@@ -86,10 +88,10 @@ final class StepSync {
     /**
      * Sisi Pengguna: beri id berikutnya dan daftarkan screenshot dalam satu langkah atomik.
      *
-     * @return id frame, atau 0 jika gambar null atau Pendamping sedang review
+     * @return id frame, atau 0 jika gambar null atau sesi tutorial sudah selesai
      */
     synchronized int publishFrame(BufferedImage image) {
-        if (image == null || phase == Phase.REVIEWING) {
+        if (image == null || phase == Phase.FINISHED) {
             return 0;
         }
         int id = highestFrameId + 1;
@@ -115,7 +117,7 @@ final class StepSync {
         highestFrameId = frameId;
         currentFrameId = frameId;
         frameHistory.put(frameId, copyImage(image));
-        if (phase != Phase.REVIEWING) {
+        if (phase != Phase.FINISHED) {
             phase = Phase.ANNOTATING;
         }
     }
@@ -178,7 +180,7 @@ final class StepSync {
         return new Annotation(status, frameId, null, 0f, 0f);
     }
 
-    // ---- Next Screen dan Review -------------------------------------------
+    // ---- Next Screen dan selesai tutorial ---------------------------------
 
     /**
      * Sisi Pendamping: minta screenshot berikutnya dan kunci anotasi sampai gambar baru tiba.
@@ -196,10 +198,10 @@ final class StepSync {
     /**
      * Sisi Pengguna: Pendamping meminta screenshot berikutnya.
      *
-     * @return true hanya saat permintaan baru (bukan duplikat, bukan saat review)
+     * @return true hanya saat permintaan baru (bukan duplikat, bukan saat tutorial selesai)
      */
     synchronized boolean onNextScreenRequested() {
-        if (phase == Phase.REVIEWING || screenshotRequested) {
+        if (phase == Phase.FINISHED || screenshotRequested) {
             return false;
         }
         screenshotRequested = true;
@@ -211,15 +213,16 @@ final class StepSync {
     }
 
     /**
-     * Masuk review (dipakai kedua sisi). Mengunci anotasi dan screenshot baru.
+     * Akhiri sesi tutorial setelah tutorial final dikirim/diterima (dipakai kedua sisi).
+     * Mengunci anotasi, Next Screen, dan screenshot baru.
      *
-     * @return false jika belum ada screenshot atau sudah dalam review
+     * @return false jika belum ada screenshot atau sesi tutorial sudah selesai
      */
-    synchronized boolean enterReview() {
-        if (phase == Phase.REVIEWING || highestFrameId <= 0) {
+    synchronized boolean finishTutorial() {
+        if (phase == Phase.FINISHED || highestFrameId <= 0) {
             return false;
         }
-        phase = Phase.REVIEWING;
+        phase = Phase.FINISHED;
         screenshotRequested = false;
         return true;
     }

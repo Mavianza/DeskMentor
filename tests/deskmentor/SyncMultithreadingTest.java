@@ -35,7 +35,7 @@ public final class SyncMultithreadingTest {
         testAnnotationBoundToCurrentFrame();
         testNextScreenFlowMentorSide();
         testNextScreenFlowOwnerSide();
-        testReviewLocksEverything();
+        testFinishTutorialLocksEverything();
         testConcurrentPublishAndRequestNext();
         testListenerRunsOutsideLock();
         testNextScreenAndReviewOverTcp();
@@ -143,25 +143,25 @@ public final class SyncMultithreadingTest {
         check(sync.isCurrentFrame(3) && !sync.isCurrentFrame(2), "newest screenshot is the displayed one");
     }
 
-    private static void testReviewLocksEverything() {
+    private static void testFinishTutorialLocksEverything() {
         StepSync mentor = new StepSync();
-        check(!mentor.enterReview(), "review impossible without screenshots");
+        check(!mentor.finishTutorial(), "finish tutorial impossible without screenshots");
         mentor.registerFrame(1, solidImage(20, 20, Color.RED));
-        check(mentor.enterReview(), "review entered");
-        check(!mentor.enterReview(), "review is idempotent");
-        check(!mentor.requestNext(), "Next Screen impossible in review");
-        check(!mentor.canAnnotate(1), "pointer locked in review");
-        check(mentor.annotate(1, 0.5f, 0.5f).status() == AnnotationStatus.REJECTED_LOCKED, "mark locked in review");
-        check(mentor.registerFrame(2, solidImage(20, 20, Color.BLUE)) && mentor.phase() == Phase.REVIEWING,
-                "late frame is stored but does not unlock review");
+        check(mentor.finishTutorial(), "tutorial finished");
+        check(!mentor.finishTutorial(), "finish tutorial is idempotent");
+        check(!mentor.requestNext(), "Next Screen impossible after final tutorial");
+        check(!mentor.canAnnotate(1), "pointer locked after final tutorial");
+        check(mentor.annotate(1, 0.5f, 0.5f).status() == AnnotationStatus.REJECTED_LOCKED, "mark locked after final tutorial");
+        check(mentor.registerFrame(2, solidImage(20, 20, Color.BLUE)) && mentor.phase() == Phase.FINISHED,
+                "late frame is stored but does not unlock finished tutorial");
 
         StepSync owner = new StepSync();
         owner.publishFrame(solidImage(20, 20, Color.RED));
         check(owner.onNextScreenRequested(), "owner has pending request");
-        check(owner.enterReview(), "owner enters review");
-        check(!owner.screenshotRequested(), "review clears pending request");
-        check(owner.publishFrame(solidImage(20, 20, Color.BLUE)) == 0, "owner cannot publish during review");
-        check(!owner.onNextScreenRequested(), "no new request during review");
+        check(owner.finishTutorial(), "owner finishes tutorial");
+        check(!owner.screenshotRequested(), "finish tutorial clears pending request");
+        check(owner.publishFrame(solidImage(20, 20, Color.BLUE)) == 0, "owner cannot publish after final tutorial");
+        check(!owner.onNextScreenRequested(), "no new request after final tutorial");
         check(owner.highestFrameId() == 1, "rejected publish did not consume an id");
     }
 

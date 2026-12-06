@@ -6,10 +6,10 @@ Perlu Java 17 atau lebih baru. Demo-DeskMentor.bat membuka server lokal dan dua 
 SESI NYATA
 1. Jalankan Jalankan-Server.bat pada laptop server. Untuk dua laptop gunakan alamat IPv4 server pada jaringan privat; untuk satu laptop gunakan 127.0.0.1.
 2. Jalankan Jalankan-DeskMentor.bat pada kedua laptop. Pengguna membuat sesi dan membagikan kode; Pendamping bergabung dengan kode tersebut.
-3. Pengguna mengambil screenshot seluruh monitor, memeriksa pratinjau dan menekan Kirim. Jendela Pengguna disembunyikan sementara saat tangkapan diambil. Pilih area bersifat opsional dan area yang dipilih digunakan kembali untuk screenshot berikutnya. Screenshot tidak diperbarui otomatis.
+3. Pengguna mengambil screenshot seluruh monitor, memeriksa pratinjau dan menekan Kirim. Jendela Pengguna disembunyikan sementara saat tangkapan diambil. Screenshot tidak diperbarui otomatis.
 4. Pendamping menggunakan penunjuk atau mengeklik gambar untuk memberi tanda. Screenshot bertanda otomatis menjadi draf tutorial. Chat tetap terpisah.
 5. Pendamping menekan Next Screen. Setelah menerima permintaan, Pengguna mengambil dan mengirim screenshot berikutnya. Ulangi sesuai kebutuhan.
-6. Pendamping memilih Review tutorial, memeriksa HTML yang terbuka, kemudian menekan Kirim tutorial final.
+6. Pendamping memilih Review tutorial untuk memeriksa draf HTML yang terbuka (selama belum mengirim tutorial final, pertukaran screenshot tetap bisa dilanjutkan), kemudian menekan Kirim tutorial final untuk mengakhiri sesi tutorial.
 7. Pengguna memilih Simpan tutorial, menentukan lokasi file, lalu memilih Buka panduan. Konfirmasi penerimaan dari aplikasi bukan bukti file sudah disimpan.
 
 DEMO SATU LAPTOP

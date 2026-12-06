@@ -28,10 +28,10 @@ Untuk uji lokal satu laptop, gunakan alamat server `127.0.0.1` pada kedua klien.
 
 ## Alur pendampingan
 
-1. Pengguna mengambil screenshot seluruh monitor tempat jendela berada, memeriksa pratinjau, dan menyetujui pengiriman. Jendela Pengguna disembunyikan sementara saat tangkapan diambil. **Pilih area** tersedia jika hanya sebagian layar ingin dibagikan; area tersebut digunakan kembali pada screenshot berikutnya. Screenshot tetap statis sampai Pengguna mengirim gambar berikutnya.
+1. Pengguna mengambil screenshot seluruh monitor tempat jendela berada, memeriksa pratinjau, dan menyetujui pengiriman. Jendela Pengguna disembunyikan sementara saat tangkapan diambil. Screenshot tetap statis sampai Pengguna mengirim gambar berikutnya.
 2. Pendamping menggunakan penunjuk dan mengeklik gambar untuk memberi tanda. Screenshot bertanda otomatis dicatat sebagai draf tutorial. Chat tetap terpisah dan tidak otomatis dimasukkan ke panduan.
 3. Pendamping memilih **Next Screen**. Setelah menerima permintaan, Pengguna mengambil dan mengirim screenshot berikutnya. Ulangi sesuai kebutuhan.
-4. Pendamping memilih **Review tutorial**, memeriksa HTML yang terbuka, lalu memilih **Kirim tutorial final**.
+4. Pendamping memilih **Review tutorial** untuk memeriksa draf HTML yang terbuka. Selama belum mengirim tutorial final, Pendamping masih bisa meminta **Next Screen** dan Pengguna masih bisa mengirim screenshot tambahan. Sesi tutorial berakhir setelah Pendamping memilih **Kirim tutorial final**.
 5. Pengguna menerima tutorial, memilih **Simpan tutorial**, menentukan lokasi, lalu memilih **Buka panduan**. Konfirmasi penerimaan menunjukkan data tiba di aplikasi, bukan bahwa file sudah tersimpan.
 
 Draf tersimpan dalam memori Pendamping selama jendelanya terbuka dan dapat diekspor sebagai HTML. Jika pengiriman belum terkonfirmasi, sambungkan kembali sebelum mencoba mengirim ulang.

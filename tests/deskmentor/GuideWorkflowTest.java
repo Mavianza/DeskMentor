@@ -6,6 +6,7 @@ import java.lang.reflect.Method;
 import java.net.InetAddress;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import javax.swing.JButton;
 import javax.swing.JLabel;
 import javax.swing.SwingUtilities;
 
@@ -66,9 +67,35 @@ public class GuideWorkflowTest {
                     mentor.send(Wire.Packet.signal(Wire.Kind.REVIEW));
                 } catch (Exception e) { throw new RuntimeException(e); } });
                 waitFor(() -> ((JLabel) get(windows[0], "workflowStatus")).getText().contains("mereview"));
+                // Saat review, Pengguna tetap bisa ambil screenshot dan Pendamping tetap bisa minta Next Screen.
+                edt(() -> { try {
+                    if (!((JButton) get(windows[0], "shot")).isEnabled()) throw new AssertionError("shot locked on review");
+                    if (!((JButton) get(windows[1], "next")).isEnabled()) throw new AssertionError("next locked on review");
+                    if (windows[0].stepSync().phase() == StepSync.Phase.FINISHED) throw new AssertionError("owner finished on review");
+                    call(windows[1], "requestNextScreen", new Class<?>[0]);
+                } catch (Exception e) { throw new RuntimeException(e); } });
+                waitFor(() -> windows[0].stepSync().screenshotRequested());
+                edt(() -> { try {
+                    BufferedImage frame2 = new BufferedImage(60, 60, BufferedImage.TYPE_INT_RGB);
+                    int id2 = windows[0].stepSync().publishFrame(frame2);
+                    if (id2 != 2) throw new AssertionError("owner cannot send screenshot after review");
+                    user.send(Wire.Packet.frame(id2, Capture.jpeg(frame2)));
+                } catch (Exception e) { throw new RuntimeException(e); } });
+                waitFor(() -> windows[1].stepSync().currentLiveFrameId() == 2
+                        && windows[1].stepSync().phase() == StepSync.Phase.ANNOTATING);
                 edt(() -> { try { call(windows[1], "sendTutorial", new Class<?>[0]); } catch (Exception e) { throw new RuntimeException(e); } });
                 waitFor(() -> get(windows[0], "receivedHtml") != null && get(windows[1], "pendingTutorial") == null
                         && ((JLabel) get(windows[1], "workflowStatus")).getText().contains("belum tentu disimpan"));
+                // Setelah Kirim tutorial final, sesi tutorial berakhir di kedua sisi.
+                edt(() -> { try {
+                    if (windows[0].stepSync().phase() != StepSync.Phase.FINISHED) throw new AssertionError("owner not finished");
+                    if (windows[1].stepSync().phase() != StepSync.Phase.FINISHED) throw new AssertionError("mentor not finished");
+                    if (((JButton) get(windows[0], "shot")).isEnabled()) throw new AssertionError("shot still enabled after final");
+                    if (((JButton) get(windows[1], "next")).isEnabled()) throw new AssertionError("next still enabled after final");
+                    if (((JButton) get(windows[1], "review")).isEnabled()) throw new AssertionError("review still enabled after final");
+                    if (((JButton) get(windows[1], "sendGuide")).isEnabled()) throw new AssertionError("sendGuide still enabled after final");
+                    if (!((JButton) get(windows[0], "saveReceived")).isEnabled()) throw new AssertionError("saveReceived disabled after final");
+                } catch (Exception e) { throw new RuntimeException(e); } });
                 byte[][] content = new byte[1][];
                 edt(() -> { try { content[0] = (byte[]) get(windows[0], "receivedHtml");
                     if ((boolean) get(windows[0], "receivedSaved")) throw new AssertionError("ACK treated as disk save");

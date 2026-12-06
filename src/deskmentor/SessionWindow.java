@@ -49,7 +49,6 @@ final class SessionWindow extends JFrame {
     private final JTextField draft = UiTheme.textField("", 11);
     private final JButton send = UiTheme.primaryButton("Kirim");
     private final JButton shot = UiTheme.primaryButton("Ambil screenshot");
-    private final JButton chooseArea = UiTheme.outlineButton("Pilih area");
     private final JButton next = UiTheme.primaryButton("Next Screen");
     private final JButton review = UiTheme.secondaryButton("Review tutorial");
     private final JButton toggleAudio = UiTheme.outlineButton("Ganti perangkat contoh");
@@ -176,9 +175,6 @@ final class SessionWindow extends JFrame {
             if (demo) {
                 toggleAudio.addActionListener(event -> headset = !headset);
                 pictureActions.add(toggleAudio);
-            } else {
-                chooseArea.addActionListener(event -> changeArea());
-                pictureActions.add(chooseArea);
             }
         } else {
             next.addActionListener(event -> requestNextScreen());
@@ -267,46 +263,6 @@ final class SessionWindow extends JFrame {
 
     // ---- Pengguna: screenshot manual --------------------------------------
 
-    private void changeArea() {
-        if (!connected || capturing) return;
-        GraphicsConfiguration configuration = getGraphicsConfiguration();
-        int generation = captureGeneration;
-        capturing = true;
-        updateActions();
-        hideForCapture();
-        captures.execute(() -> {
-            try {
-                Thread.sleep(400);
-                BufferedImage preview = Capture.monitor(configuration).get();
-                SwingUtilities.invokeLater(() -> {
-                    restoreAfterCapture();
-                    if (!connected || generation != captureGeneration) {
-                        capturing = false;
-                        updateActions();
-                        return;
-                    }
-                    try {
-                        Supplier<BufferedImage> source = UiAreaChooser.choose(this, configuration, preview);
-                        if (source != null && connected && generation == captureGeneration) {
-                            captureSource = source;
-                            setStatus("Area diganti. Tekan Ambil screenshot.");
-                        }
-                    } catch (AWTException | RuntimeException error) {
-                        setStatus("Area layar tidak bisa diambil.");
-                    } finally {
-                        capturing = false;
-                        updateActions();
-                    }
-                });
-            } catch (InterruptedException error) {
-                Thread.currentThread().interrupt();
-                SwingUtilities.invokeLater(() -> screenshotFailed(generation));
-            } catch (AWTException | RuntimeException error) {
-                SwingUtilities.invokeLater(() -> screenshotFailed(generation));
-            }
-        });
-    }
-
     private void hideForCapture() {
         previousWindowState = getExtendedState();
         captureHidden = isVisible();
@@ -327,8 +283,8 @@ final class SessionWindow extends JFrame {
         if (!link.owner || !connected || capturing) {
             return;
         }
-        if (stepSync.phase() == StepSync.Phase.REVIEWING) {
-            setStatus("Pendamping sedang meninjau tutorial.");
+        if (stepSync.phase() == StepSync.Phase.FINISHED) {
+            setStatus("Sesi tutorial sudah selesai.");
             return;
         }
         Supplier<BufferedImage> source = captureSource;
@@ -370,13 +326,13 @@ final class SessionWindow extends JFrame {
             return;
         }
         if (bytes.length > Wire.MAX_IMAGE_BYTES) {
-            setStatus("Screenshot terlalu besar. Pilih area yang lebih kecil.");
+            setStatus("Screenshot terlalu besar untuk dikirim.");
         } else if (!demo && !confirmSend(image)) {
             setStatus("Pengiriman screenshot dibatalkan.");
         } else if (connected) {
             int id = stepSync.publishFrame(image);
             if (id == 0) {
-                setStatus("Pendamping sedang meninjau tutorial. Screenshot tidak dikirim.");
+                setStatus("Sesi tutorial sudah selesai. Screenshot tidak dikirim.");
             } else {
                 picture.setOverlay("");
                 displayRegistered(id);
@@ -435,12 +391,13 @@ final class SessionWindow extends JFrame {
     }
 
     void requestReview() {
-        if (link.owner || !connected || !stepSync.enterReview()) {
+        if (link.owner || !connected || !paired || exporting
+                || stepSync.phase() == StepSync.Phase.FINISHED
+                || stepSync.highestFrameId() <= 0) {
             return;
         }
         link.send(Packet.signal(Kind.REVIEW));
-        picture.setOverlay("Meninjau tutorial");
-        setStatus("Meninjau tutorial.");
+        setStatus("Meninjau tutorial. Anda masih bisa meminta Next Screen atau kirim tutorial final.");
         updateActions();
         Runnable handler = reviewHandler;
         if (handler != null) {
@@ -456,8 +413,11 @@ final class SessionWindow extends JFrame {
                 BufferedImage image = Capture.decode(packet.image());
                 SwingUtilities.invokeLater(() -> {
                     if (connected && showFrame(packet.frame(), image)) {
-                        picture.setOverlay(stepSync.phase() == StepSync.Phase.REVIEWING ? "Meninjau tutorial" : "");
-                        setStatus("Screenshot baru diterima. Tunjuk atau tandai bagian yang dimaksud.");
+                        boolean finished = stepSync.phase() == StepSync.Phase.FINISHED;
+                        picture.setOverlay(finished ? "Tutorial final terkirim. Sesi tutorial selesai." : "");
+                        if (!finished) {
+                            setStatus("Screenshot baru diterima. Tunjuk atau tandai bagian yang dimaksud.");
+                        }
                         updateActions();
                     }
                 });
@@ -484,7 +444,7 @@ final class SessionWindow extends JFrame {
                     }
                     reconnectRequired = false;
                     stepSync.onPeerLeft();
-                    if (link.owner) picture.setOverlay("");
+                    if (link.owner && stepSync.phase() != StepSync.Phase.FINISHED) picture.setOverlay("");
                 }
                 showPeer();
                 updateActions();
@@ -499,10 +459,9 @@ final class SessionWindow extends JFrame {
                 }
             }
             case REVIEW -> {
-                if (link.owner && stepSync.enterReview()) {
+                if (link.owner && stepSync.phase() != StepSync.Phase.FINISHED) {
                     workflowStatus.setText("Pendamping sedang mereview dokumen tutorial, mohon tunggu.");
-                    picture.setOverlay("Pendamping meninjau tutorial");
-                    setStatus("Pendamping sedang meninjau tutorial.");
+                    setStatus("Pendamping sedang meninjau tutorial. Anda masih bisa mengirim screenshot jika diperlukan.");
                     updateActions();
                 }
             }
@@ -526,6 +485,9 @@ final class SessionWindow extends JFrame {
                     exportedFile = null;
                     openGuide.setEnabled(false);
                     link.send(packet.receipt());
+                    stepSync.finishTutorial();
+                    picture.setOverlay("Tutorial final diterima. Sesi tutorial selesai.");
+                    setStatus("Sesi tutorial selesai. Simpan tutorial yang diterima.");
                     workflowStatus.setText("Tutorial diterima. Simpan untuk membukanya.");
                     updateActions();
                 }
@@ -534,6 +496,9 @@ final class SessionWindow extends JFrame {
                 if (!link.owner && packet.text().equals(pendingTutorial)) {
                     pendingTutorial = null;
                     receiptTimeout.stop();
+                    stepSync.finishTutorial();
+                    picture.setOverlay("Tutorial final diterima. Sesi tutorial selesai.");
+                    setStatus("Sesi tutorial selesai.");
                     workflowStatus.setText("Tutorial diterima aplikasi Pengguna; belum tentu disimpan.");
                     updateActions();
                 }
@@ -623,6 +588,7 @@ final class SessionWindow extends JFrame {
 
     private void sendTutorial() {
         if (!connected || !paired || exporting || pendingTutorial != null || reconnectRequired
+                || stepSync.phase() == StepSync.Phase.FINISHED
                 || !reviewed || exportedFile == null || guide.hasUnexported()) return;
         Path file = exportedFile;
         exporting = true;
@@ -641,8 +607,11 @@ final class SessionWindow extends JFrame {
                         workflowStatus.setText("Pengiriman dibatalkan; review ulang draf atau sambungkan kembali.");
                     } else {
                         pendingTutorial = packet.text();
+                        stepSync.finishTutorial();
                         link.send(packet);
                         receiptTimeout.restart();
+                        picture.setOverlay("Tutorial final terkirim. Sesi tutorial selesai.");
+                        setStatus("Tutorial final terkirim. Sesi tutorial selesai.");
                         workflowStatus.setText("Mengirim tutorial; menunggu konfirmasi penerimaan.");
                     }
                 } catch (Exception error) {
@@ -797,14 +766,15 @@ final class SessionWindow extends JFrame {
         send.setEnabled(connected && paired);
         draft.setEnabled(connected && paired);
         StepSync.Phase phase = stepSync.phase();
-        shot.setEnabled(link.owner && connected && !capturing && phase != StepSync.Phase.REVIEWING);
+        boolean finished = phase == StepSync.Phase.FINISHED;
+        shot.setEnabled(link.owner && connected && !capturing && !finished);
         shot.setText(stepSync.screenshotRequested() ? "Ambil screenshot berikutnya" : "Ambil screenshot");
-        chooseArea.setEnabled(connected && !capturing);
-        toggleAudio.setEnabled(connected);
-        next.setEnabled(connected && paired && phase == StepSync.Phase.ANNOTATING);
-        review.setEnabled(connected && paired && phase != StepSync.Phase.REVIEWING && !guide.snapshot().isEmpty());
+        toggleAudio.setEnabled(connected && !finished);
+        next.setEnabled(connected && paired && !exporting && phase == StepSync.Phase.ANNOTATING);
+        review.setEnabled(connected && paired && !exporting && !finished && !guide.snapshot().isEmpty());
         export.setEnabled(!exporting && !guide.snapshot().isEmpty());
-        sendGuide.setEnabled(!link.owner && connected && paired && !exporting && !reconnectRequired && pendingTutorial == null && reviewed && exportedFile != null && !guide.hasUnexported());
+        sendGuide.setEnabled(!link.owner && connected && paired && !exporting && !reconnectRequired
+                && pendingTutorial == null && !finished && reviewed && exportedFile != null && !guide.hasUnexported());
         saveReceived.setEnabled(link.owner && receivedHtml != null && !exporting);
     }
 }
