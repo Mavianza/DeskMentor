@@ -7,11 +7,11 @@ import java.util.function.Supplier;
 import javax.swing.*;
 
 final class UiAreaChooser {
-    static Supplier<BufferedImage> choose(JFrame parent) throws AWTException {
-        GraphicsConfiguration configuration = parent.getGraphicsConfiguration();
+    static Supplier<BufferedImage> choose(JFrame parent, GraphicsConfiguration configuration,
+                                           BufferedImage screenshot) throws AWTException {
         Rectangle screen = configuration.getBounds();
         Robot robot = new Robot(configuration.getDevice());
-        BufferedImage preview = Capture.resize(robot.createScreenCapture(screen), 760);
+        BufferedImage preview = Capture.resize(screenshot, 760);
         SelectionPanel selection = new SelectionPanel(preview);
 
         JPanel prompt = new JPanel(new BorderLayout(0, 8));

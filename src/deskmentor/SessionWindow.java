@@ -24,6 +24,7 @@ import java.awt.Dimension;
 import java.awt.Desktop;
 import java.awt.FlowLayout;
 import java.awt.Font;
+import java.awt.GraphicsConfiguration;
 import java.awt.Toolkit;
 import java.awt.datatransfer.StringSelection;
 import java.awt.event.WindowAdapter;
@@ -82,6 +83,8 @@ final class SessionWindow extends JFrame {
     private Supplier<BufferedImage> captureSource;
     private int captureGeneration;
     private boolean capturing;
+    private boolean captureHidden;
+    private int previousWindowState;
     private int displayedFrame;
     private BufferedImage displayedImage;
     private boolean connected = true;
@@ -264,27 +267,59 @@ final class SessionWindow extends JFrame {
 
     // ---- Pengguna: screenshot manual --------------------------------------
 
-    private boolean chooseCaptureArea() {
-        if (demo) {
-            captureSource = () -> Capture.audioExample(headset);
-            return true;
-        }
-        try {
-            Supplier<BufferedImage> source = Capture.chooseArea(this);
-            if (source == null || !connected) {
-                return false;
+    private void changeArea() {
+        if (!connected || capturing) return;
+        GraphicsConfiguration configuration = getGraphicsConfiguration();
+        int generation = captureGeneration;
+        capturing = true;
+        updateActions();
+        hideForCapture();
+        captures.execute(() -> {
+            try {
+                Thread.sleep(400);
+                BufferedImage preview = Capture.monitor(configuration).get();
+                SwingUtilities.invokeLater(() -> {
+                    restoreAfterCapture();
+                    if (!connected || generation != captureGeneration) {
+                        capturing = false;
+                        updateActions();
+                        return;
+                    }
+                    try {
+                        Supplier<BufferedImage> source = UiAreaChooser.choose(this, configuration, preview);
+                        if (source != null && connected && generation == captureGeneration) {
+                            captureSource = source;
+                            setStatus("Area diganti. Tekan Ambil screenshot.");
+                        }
+                    } catch (AWTException | RuntimeException error) {
+                        setStatus("Area layar tidak bisa diambil.");
+                    } finally {
+                        capturing = false;
+                        updateActions();
+                    }
+                });
+            } catch (InterruptedException error) {
+                Thread.currentThread().interrupt();
+                SwingUtilities.invokeLater(() -> screenshotFailed(generation));
+            } catch (AWTException | RuntimeException error) {
+                SwingUtilities.invokeLater(() -> screenshotFailed(generation));
             }
-            captureSource = source;
-            return true;
-        } catch (AWTException | RuntimeException error) {
-            setStatus("Area layar tidak bisa diambil.");
-            return false;
-        }
+        });
     }
 
-    private void changeArea() {
-        if (connected && !capturing && chooseCaptureArea()) {
-            setStatus("Area diganti. Tekan Ambil screenshot.");
+    private void hideForCapture() {
+        previousWindowState = getExtendedState();
+        captureHidden = isVisible();
+        if (captureHidden) setVisible(false);
+    }
+
+    private void restoreAfterCapture() {
+        if (captureHidden) {
+            captureHidden = false;
+            if (isDisplayable()) {
+                setVisible(true);
+                setExtendedState(previousWindowState);
+            }
         }
     }
 
@@ -296,30 +331,30 @@ final class SessionWindow extends JFrame {
             setStatus("Pendamping sedang meninjau tutorial.");
             return;
         }
-        boolean areaJustChosen = captureSource == null;
-        if (areaJustChosen && !chooseCaptureArea()) return;
         Supplier<BufferedImage> source = captureSource;
+        GraphicsConfiguration configuration = getGraphicsConfiguration();
         int generation = captureGeneration;
         capturing = true;
         setStatus("Mengambil screenshot...");
         updateActions();
+        if (!demo) hideForCapture();
         captures.execute(() -> {
             try {
-                // Biarkan animasi penutupan dialog area selesai sebelum Robot menangkap desktop.
-                if (areaJustChosen) Thread.sleep(400);
-                BufferedImage image = Capture.forWire(source.get());
+                if (!demo) Thread.sleep(400);
+                BufferedImage image = Capture.forWire((source != null ? source : Capture.monitor(configuration)).get());
                 byte[] bytes = Capture.jpeg(image);
                 SwingUtilities.invokeLater(() -> screenshotReady(generation, image, bytes));
             } catch (InterruptedException error) {
                 Thread.currentThread().interrupt();
                 SwingUtilities.invokeLater(() -> screenshotFailed(generation));
-            } catch (IOException | RuntimeException error) {
+            } catch (AWTException | IOException | RuntimeException error) {
                 SwingUtilities.invokeLater(() -> screenshotFailed(generation));
             }
         });
     }
 
     private void screenshotFailed(int generation) {
+        restoreAfterCapture();
         capturing = false;
         if (connected && generation == captureGeneration) {
             setStatus("Screenshot tidak bisa diambil.");
@@ -328,6 +363,7 @@ final class SessionWindow extends JFrame {
     }
 
     private void screenshotReady(int generation, BufferedImage image, byte[] bytes) {
+        restoreAfterCapture();
         capturing = false;
         if (!connected || generation != captureGeneration) {
             updateActions();
@@ -740,6 +776,7 @@ final class SessionWindow extends JFrame {
         }
         link.close();
         captureGeneration++;
+        restoreAfterCapture();
         capturing = false;
         showFrame(0, null);
         picture.setOverlay("");

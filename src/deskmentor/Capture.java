@@ -7,11 +7,12 @@ import javax.imageio.ImageWriteParam;
 import javax.imageio.ImageWriter;
 import javax.imageio.stream.ImageOutputStream;
 import javax.imageio.stream.MemoryCacheImageInputStream;
-import javax.swing.JFrame;
 import java.awt.AWTException;
 import java.awt.Color;
 import java.awt.Font;
 import java.awt.Graphics2D;
+import java.awt.GraphicsConfiguration;
+import java.awt.Robot;
 import java.awt.RenderingHints;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
@@ -26,9 +27,10 @@ final class Capture {
     private static final float JPEG_QUALITY = 0.72f;
     private static final int JPEG_INITIAL_BUFFER = 64 * 1024;
 
-    // Mendelegasikan dialog pemilihan area ke UiAreaChooser agar tampilan konsisten dengan tema GUI.
-    static Supplier<BufferedImage> chooseArea(JFrame parent) throws AWTException {
-        return UiAreaChooser.choose(parent);
+    // Tangkap monitor tempat jendela Pengguna berada.
+    static Supplier<BufferedImage> monitor(GraphicsConfiguration configuration) throws AWTException {
+        Robot robot = new Robot(configuration.getDevice());
+        return () -> robot.createScreenCapture(configuration.getBounds());
     }
 
     static BufferedImage resize(BufferedImage image, int maxEdge) {
